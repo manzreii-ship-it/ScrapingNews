@@ -1,0 +1,6 @@
+{
+  "name": "INDODATA LIVE SEARCH",
+  "description": "Universal Live Article, Journal & News Search Engine with contextual keyword expansion, multi-source parallel search, deduplication, pagination, and CSV/XLSX export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,206 @@
+/* INDODATA LIVE SEARCH - Streamlit Minimalist Homepage, Waves & Results Styles */
+
+.stApp {
+  background-color: #ffffff;
+}
+
+.block-container {
+  max-width: 1220px;
+  padding-top: 1.5rem;
+  padding-bottom: 3rem;
+}
+
+/* Homepage Centering */
+.indodata-home-shell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 52vh;
+  padding-top: 2.5rem;
+  position: relative;
+  z-index: 10;
+}
+
+.indodata-brand-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: 1.75rem;
+  user-select: none;
+}
+
+.indodata-brand-title {
+  font-size: clamp(2rem, 4.5vw, 2.75rem);
+  font-weight: 800;
+  color: #0b2a5b;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  margin-top: 0.35rem;
+}
+
+.indodata-brand-sub {
+  font-size: clamp(1.1rem, 2.3vw, 1.5rem);
+  font-weight: 700;
+  color: #0266d6;
+  letter-spacing: 0.06em;
+  line-height: 1.15;
+  margin-top: 0.15rem;
+}
+
+/* Rounded pill search form styling in Streamlit */
+div[data-testid="stForm"] {
+  max-width: 680px;
+  margin: 0 auto;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 9999px !important;
+  background: #ffffff !important;
+  padding: 6px 8px 6px 16px !important;
+  box-shadow: 0 8px 30px rgba(2, 102, 214, 0.10) !important;
+  position: relative;
+  z-index: 15;
+}
+
+div[data-testid="stForm"] div[data-testid="stTextInput"] input {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  font-size: 1rem !important;
+  color: #0f172a !important;
+  padding-left: 0.25rem !important;
+}
+
+div[data-testid="stForm"] button[kind="primaryFormSubmit"],
+div[data-testid="stForm"] button[type="submit"] {
+  border-radius: 9999px !important;
+  background-color: #0266d6 !important;
+  border: none !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  padding: 0.58rem 1.35rem !important;
+  transition: background-color 0.2s ease !important;
+}
+
+div[data-testid="stForm"] button[kind="primaryFormSubmit"]:hover,
+div[data-testid="stForm"] button[type="submit"]:hover {
+  background-color: #0255b5 !important;
+}
+
+/* Compact Result Cards */
+.result-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 0.95rem 1.15rem;
+  margin-bottom: 0.45rem;
+}
+.result-title { font-size: 1.02rem; font-weight: 600; color: #0f172a; margin-bottom: 0.3rem; line-height: 1.35; }
+.result-summary { font-size: 0.9rem; color: #475569; line-height: 1.5; margin-bottom: 0.45rem; }
+.result-meta { font-size: 0.78rem; color: #64748b; }
+
+/* Animated Layered Waves (15-25% bottom viewport, pointer-events none) */
+.indodata-waves-wrap {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 21vh;
+  min-height: 120px;
+  max-height: 240px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.indodata-wave {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 200%;
+  will-change: transform;
+}
+
+.indodata-wave-4 {
+  height: 100%;
+  animation: stWaveSlow 26s ease-in-out infinite alternate;
+}
+
+.indodata-wave-3 {
+  height: 88%;
+  animation: stWaveMid 19s ease-in-out infinite alternate-reverse;
+}
+
+.indodata-wave-2 {
+  height: 72%;
+  animation: stWaveFast 14s ease-in-out infinite alternate;
+}
+
+.indodata-wave-1 {
+  height: 56%;
+  animation: stWaveFront 11s ease-in-out infinite alternate-reverse;
+}
+
+.indodata-bubble {
+  position: absolute;
+  border-radius: 9999px;
+  background: rgba(125, 211, 252, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  will-change: transform, opacity;
+  animation: stBubbleRise 7s ease-in-out infinite;
+}
+
+.indodata-bubble.b1 { left: 8%; bottom: 18%; width: 10px; height: 10px; animation-duration: 7.5s; }
+.indodata-bubble.b2 { left: 18%; bottom: 28%; width: 7px; height: 7px; animation-duration: 6.2s; animation-delay: 1.4s; }
+.indodata-bubble.b3 { left: 31%; bottom: 14%; width: 12px; height: 12px; animation-duration: 8.4s; animation-delay: 0.8s; }
+.indodata-bubble.b4 { left: 44%; bottom: 24%; width: 8px; height: 8px; animation-duration: 6.8s; animation-delay: 2.3s; }
+.indodata-bubble.b5 { left: 58%; bottom: 16%; width: 11px; height: 11px; animation-duration: 7.9s; animation-delay: 1.1s; }
+.indodata-bubble.b6 { left: 72%; bottom: 26%; width: 9px; height: 9px; animation-duration: 6.5s; animation-delay: 2.9s; }
+.indodata-bubble.b7 { left: 85%; bottom: 15%; width: 13px; height: 13px; animation-duration: 8.8s; animation-delay: 0.4s; }
+.indodata-bubble.b8 { left: 93%; bottom: 22%; width: 7px; height: 7px; animation-duration: 6.0s; animation-delay: 1.9s; }
+
+@keyframes stWaveSlow {
+  0% { transform: translate3d(0%, 0px, 0) scaleY(1); }
+  50% { transform: translate3d(-25%, 6px, 0) scaleY(1.06); }
+  100% { transform: translate3d(-48%, 0px, 0) scaleY(0.96); }
+}
+
+@keyframes stWaveMid {
+  0% { transform: translate3d(-44%, 2px, 0) scaleY(0.98); }
+  50% { transform: translate3d(-22%, -5px, 0) scaleY(1.07); }
+  100% { transform: translate3d(0%, 3px, 0) scaleY(0.95); }
+}
+
+@keyframes stWaveFast {
+  0% { transform: translate3d(-6%, 0px, 0) scaleY(1.02); }
+  50% { transform: translate3d(-28%, 5px, 0) scaleY(0.94); }
+  100% { transform: translate3d(-46%, -2px, 0) scaleY(1.05); }
+}
+
+@keyframes stWaveFront {
+  0% { transform: translate3d(-40%, 0px, 0) scaleY(1); }
+  50% { transform: translate3d(-18%, -4px, 0) scaleY(1.08); }
+  100% { transform: translate3d(0%, 2px, 0) scaleY(0.95); }
+}
+
+@keyframes stBubbleRise {
+  0% { transform: translate3d(0, 12px, 0) scale(0.75); opacity: 0; }
+  25% { opacity: 0.55; }
+  75% { opacity: 0.45; }
+  100% { transform: translate3d(8px, -46px, 0) scale(1.1); opacity: 0; }
+}
+
+@media (max-width: 640px) {
+  .indodata-waves-wrap {
+    height: 17vh;
+    min-height: 95px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .indodata-wave,
+  .indodata-bubble {
+    animation: none !important;
+    transform: none !important;
+  }
+}

@@ -1,0 +1,50 @@
+<div class="indodata-waves-wrap" aria-hidden="true">
+  <span class="indodata-bubble b1"></span>
+  <span class="indodata-bubble b2"></span>
+  <span class="indodata-bubble b3"></span>
+  <span class="indodata-bubble b4"></span>
+  <span class="indodata-bubble b5"></span>
+  <span class="indodata-bubble b6"></span>
+  <span class="indodata-bubble b7"></span>
+  <span class="indodata-bubble b8"></span>
+
+  <svg class="indodata-wave indodata-wave-4" viewBox="0 0 1440 200" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="stWaveGrad4" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="#DBEAFE" stop-opacity="0.46" />
+      </linearGradient>
+    </defs>
+    <path d="M0,78 C180,28 360,124 540,78 C720,32 900,124 1080,78 C1260,32 1350,58 1440,78 L1440,200 L0,200 Z" fill="url(#stWaveGrad4)" />
+  </svg>
+
+  <svg class="indodata-wave indodata-wave-3" viewBox="0 0 1440 200" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="stWaveGrad3" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.24" />
+        <stop offset="100%" stop-color="#BFDBFE" stop-opacity="0.50" />
+      </linearGradient>
+    </defs>
+    <path d="M0,92 C200,138 400,38 620,88 C840,138 1040,42 1240,88 C1340,112 1395,102 1440,92 L1440,200 L0,200 Z" fill="url(#stWaveGrad3)" />
+  </svg>
+
+  <svg class="indodata-wave indodata-wave-2" viewBox="0 0 1440 200" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="stWaveGrad2" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.54" />
+        <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.34" />
+      </linearGradient>
+    </defs>
+    <path d="M0,84 C240,40 480,136 720,84 C960,32 1200,132 1440,84 L1440,200 L0,200 Z" fill="url(#stWaveGrad2)" />
+  </svg>
+
+  <svg class="indodata-wave indodata-wave-1" viewBox="0 0 1440 200" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="stWaveGrad1" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.38" />
+      </linearGradient>
+    </defs>
+    <path d="M0,96 C190,140 380,48 570,96 C760,144 950,48 1140,96 C1290,132 1365,112 1440,96 L1440,200 L0,200 Z" fill="url(#stWaveGrad1)" />
+  </svg>
+</div>

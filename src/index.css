@@ -1,0 +1,114 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Public Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background-color: #ffffff;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes indodataWaveDriftA {
+  0% {
+    transform: translate3d(0, 0, 0) scaleY(1);
+  }
+  50% {
+    transform: translate3d(-25%, 4px, 0) scaleY(1.06);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0) scaleY(1);
+  }
+}
+
+@keyframes indodataWaveDriftB {
+  0% {
+    transform: translate3d(-50%, 0, 0) scaleY(1);
+  }
+  50% {
+    transform: translate3d(-25%, -5px, 0) scaleY(0.95);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scaleY(1);
+  }
+}
+
+@keyframes indodataWaveDriftC {
+  0% {
+    transform: translate3d(0, 2px, 0) scaleY(1);
+  }
+  50% {
+    transform: translate3d(-25%, -4px, 0) scaleY(1.04);
+  }
+  100% {
+    transform: translate3d(-50%, 2px, 0) scaleY(1);
+  }
+}
+
+@keyframes indodataBubbleRise {
+  0% {
+    transform: translate3d(0, 14px, 0) scale(0.85);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.48;
+  }
+  80% {
+    opacity: 0.28;
+  }
+  100% {
+    transform: translate3d(6px, -68px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+.wave-layer-1 {
+  animation: indodataWaveDriftA 18s linear infinite;
+  will-change: transform;
+}
+
+.wave-layer-2 {
+  animation: indodataWaveDriftB 24s linear infinite;
+  will-change: transform;
+}
+
+.wave-layer-3 {
+  animation: indodataWaveDriftC 31s linear infinite;
+  will-change: transform;
+}
+
+.wave-layer-4 {
+  animation: indodataWaveDriftA 39s linear infinite;
+  will-change: transform;
+}
+
+.wave-bubble {
+  animation: indodataBubbleRise var(--bubble-dur, 7s) ease-in-out infinite;
+  animation-delay: var(--bubble-delay, 0s);
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wave-layer-1,
+  .wave-layer-2,
+  .wave-layer-3,
+  .wave-layer-4,
+  .wave-bubble {
+    animation: none !important;
+  }
+}

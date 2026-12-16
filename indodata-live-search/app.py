@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import html
+import math
+from pathlib import Path
+
+import streamlit as st
+
+from modules.export import export_csv_bytes, export_xlsx_bytes, make_export_filename
+from modules.models import CATEGORY_ALL
+from modules.pagination import PAGE_SIZE, SessionPaginationState
+
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+st.set_page_config(
+    page_title="INDODATA LIVE SEARCH",
+    page_icon="🔎",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+
+def _render_html(html_markup: str) -> None:
+    if hasattr(st, "html"):
+        st.html(html_markup)
+    else:
+        st.markdown(html_markup, unsafe_allow_html=True)
+
+
+def _load_asset(filename: str) -> str:
+    asset_path = ASSETS_DIR / filename
+    if asset_path.exists():
+        return asset_path.read_text(encoding="utf-8")
+    return ""
+
+
+def _inject_styles() -> None:
+    css_text = _load_asset("style.css")
+    if css_text:
+        st.markdown(f"<style>{css_text}</style>", unsafe_allow_html=True)
+
+
+def _logo_svg(size_px: int = 96) -> str:
+    return f"""
+    <svg width="{size_px}" height="{size_px}" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <linearGradient id="stLensGrad" x1="25" y1="22" x2="88" y2="85" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#0266D6" />
+          <stop offset="100%" stop-color="#38BDF8" />
+        </linearGradient>
+      </defs>
+      <path d="M17 61C15 33 36 12 65 15C50 18 32 32 25 59L17 61Z" fill="#D71920" />
+      <path d="M20 66C20 43 35 23 59 19C43 26 30 43 27 65L20 66Z" fill="#F1F5F9" />
+      <circle cx="58" cy="54" r="29" stroke="url(#stLensGrad)" stroke-width="8" fill="#F8FBFF" />
+      <path d="M35 46C38 44 43 49 46 53C43 55 38 51 35 46ZM47 57C51 56 56 57 59 59C55 61 50 60 47 57ZM60 59C63 59 66 59 68 60C66 61 62 61 60 59ZM55 46C59 44 65 45 66 50C63 54 57 53 55 46ZM67 48C71 46 74 49 72 54C69 54 67 51 67 48ZM74 52C78 51 83 53 85 58C80 59 76 57 74 52Z" fill="#0266D6" />
+      <path d="M79 75L99 95" stroke="#0266D6" stroke-width="12" stroke-linecap="round" />
+    </svg>
+    """
+
+
+def _render_homepage() -> None:
+    _render_html(
+        f"""
+        <div class="indodata-home-shell">
+          <div class="indodata-brand-box">
+            {_logo_svg(96)}
+            <div class="indodata-brand-title">INDODATA</div>
+            <div class="indodata-brand-sub">LIVE SEARCH</div>
+          </div>
+        </div>
+        """
+    )
+
+    with st.form("home_search_form", clear_on_submit=False):
+        col_q, col_btn = st.columns([5.2, 1.35])
+        with col_q:
+            query_input = st.text_input(
+                "Kata Kunci",
+                placeholder="",
+                label_visibility="collapsed",
+            )
+        with col_btn:
+            submitted = st.form_submit_button("🔎 Search", type="primary", use_container_width=True)
+
+    waves_markup = _load_asset("waves.svg")
+    if waves_markup:
+        _render_html(waves_markup)
+
+    if submitted:
+        clean = query_input.strip()
+        if not clean:
+            st.warning("Masukkan kata kunci terlebih dahulu sebelum menekan Search.")
+        else:
+            state = SessionPaginationState(query=clean, category=CATEGORY_ALL)
+            progress = st.progress(20, text="Mencari...")
+            state.fetch_next_upstream_page()
+            progress.empty()
+            st.session_state.search_state = state
+            st.rerun()
+
+
+def main() -> None:
+    _inject_styles()
+
+    if "search_state" not in st.session_state:
+        st.session_state.search_state = None
+
+    state: SessionPaginationState | None = st.session_state.search_state
+    if state is None:
+        _render_homepage()
+        return
+
+    # Compact Header (Logo + Kembali ke Beranda + Search Bar)
+    top_left, top_right = st.columns([5, 1.6])
+    with top_left:
+        _render_html(
+            f"""
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:0.25rem;">
+              {_logo_svg(36)}
+              <div style="line-height:1.05;">
+                <div style="font-size:1.1rem;font-weight:800;color:#0B2A5B;">INDODATA</div>
+                <div style="font-size:0.68rem;font-weight:700;color:#0266D6;letter-spacing:0.12em;">LIVE SEARCH</div>
+              </div>
+            </div>
+            """
+        )
+    with top_right:
+        if st.button("Kembali ke Beranda", use_container_width=True):
+            st.session_state.search_state = None
+            st.rerun()
+
+    with st.form("results_search_form", clear_on_submit=False):
+        col_q, col_btn = st.columns([5.2, 1.35])
+        with col_q:
+            query_input = st.text_input(
+                "Kata Kunci Pencarian",
+                value=state.query,
+                placeholder="Cari artikel, jurnal, atau berita...",
+                label_visibility="collapsed",
+            )
+        with col_btn:
+            submitted = st.form_submit_button("🔎 Search", type="primary", use_container_width=True)
+
+    if submitted:
+        clean = query_input.strip()
+        if not clean:
+            st.warning("Masukkan kata kunci terlebih dahulu sebelum menekan Search.")
+        else:
+            new_state = SessionPaginationState(query=clean, category=CATEGORY_ALL)
+            progress = st.progress(20, text="Mencari...")
+            new_state.fetch_next_upstream_page()
+            progress.empty()
+            st.session_state.search_state = new_state
+            st.rerun()
+
+    # 1. Keyword yang sedang dicari
+    all_items = state.all_results
+    total_pages = max(1, math.ceil(len(all_items) / PAGE_SIZE))
+    if state.current_ui_page > total_pages:
+        state.current_ui_page = total_pages
+
+    active_page = state.current_ui_page
+    visible = state.get_ui_slice(all_items, PAGE_SIZE)
+    page_start_index = (active_page - 1) * PAGE_SIZE + 1
+
+    st.markdown(f"### Hasil pencarian: **{html.escape(state.query)}**")
+
+    # 2. Daftar hasil pencarian (card sederhana & ringkas)
+    if not visible:
+        st.info("Tidak ada hasil ditemukan untuk kata kunci tersebut.")
+    else:
+        for idx, item in enumerate(visible):
+            global_idx = page_start_index + idx
+            safe_title = html.escape(item.title or "")
+            raw_summary = (item.summary or "").strip()
+            if len(raw_summary) > 220:
+                raw_summary = raw_summary[:220].rstrip() + "..."
+            safe_summary = html.escape(raw_summary)
+
+            meta_pieces = [html.escape(item.source_name or "Sumber Web")]
+            if item.published_date:
+                meta_pieces.append(html.escape(item.published_date))
+            authors_clean = (item.authors or "").strip()
+            if authors_clean and authors_clean.lower() != "tidak dicantumkan":
+                meta_pieces.append(html.escape(authors_clean))
+
+            summary_block = f'<div class="result-summary">{safe_summary}</div>' if safe_summary else ""
+            st.markdown(
+                f"""
+                <div class="result-card">
+                    <div class="result-title">{global_idx}. {safe_title}</div>
+                    {summary_block}
+                    <div class="result-meta">{' · '.join(meta_pieces)}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.link_button("Baca Sumber Asli", item.url)
+
+    # 3. Tombol Previous dan Next + Nomor Halaman
+    p1, p2, p3 = st.columns([1.4, 3.2, 1.4])
+    with p1:
+        if st.button("Previous", disabled=active_page <= 1, use_container_width=True):
+            state.current_ui_page -= 1
+            st.rerun()
+    with p2:
+        st.markdown(
+            f"<div style='text-align:center;padding-top:0.45rem;font-size:0.9rem;color:#475569;'>"
+            f"Halaman <b>{active_page}</b> dari <b>{total_pages}</b>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+    with p3:
+        if st.button(
+            "Next",
+            disabled=(active_page >= total_pages and state.upstream_exhausted),
+            use_container_width=True,
+        ):
+            if active_page < total_pages:
+                state.current_ui_page += 1
+            else:
+                with st.spinner("Mengambil halaman berikutnya..."):
+                    added = state.ensure_page_filled(len(all_items), active_page + 1, PAGE_SIZE)
+                if added > 0:
+                    state.current_ui_page += 1
+            st.rerun()
+
+    # 4 & 5. Tombol Download CSV & Download Excel Per Halaman
+    if visible:
+        st.markdown("")
+        ex1, ex2, _ = st.columns([2.2, 2.2, 5.6])
+        with ex1:
+            st.download_button(
+                label=f"Download CSV Halaman {active_page}",
+                data=export_csv_bytes(visible, start_index=page_start_index),
+                file_name=make_export_filename(state.query, active_page, "csv"),
+                mime="text/csv",
+                key=f"dl_csv_p{active_page}_{len(visible)}",
+                use_container_width=True,
+            )
+        with ex2:
+            st.download_button(
+                label=f"Download Excel Halaman {active_page}",
+                data=export_xlsx_bytes(visible, start_index=page_start_index),
+                file_name=make_export_filename(state.query, active_page, "xlsx"),
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"dl_xlsx_p{active_page}_{len(visible)}",
+                use_container_width=True,
+            )
+
+
+if __name__ == "__main__":
+    main()
