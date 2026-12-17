@@ -80,9 +80,12 @@ def search_europe_pmc(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"epmc:{raw.get('id') or pmcid or pmid or url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
+        hit_count = int(data.get("hitCount") or 0)
+        has_more = (page * min(page_size, 50)) < hit_count and len(items) > 0
         status = STATUS_SUCCESS if results else STATUS_NO_RELEVANT
         return results, SourceExecutionStatus(
             source_name=source_label,
@@ -96,6 +99,7 @@ def search_europe_pmc(
             supports_pagination=True,
             pagination_note=f"Page {page}, pageSize {page_size} (lite)",
             elapsed_ms=elapsed,
+            has_more=has_more,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)

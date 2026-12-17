@@ -53,6 +53,7 @@ def _merge_statuses(
             prev.relevant_count += st.relevant_count
             prev.duplicate_count = duplicates_by_source.get(key, prev.duplicate_count)
             prev.elapsed_ms = max(prev.elapsed_ms, st.elapsed_ms)
+            prev.has_more = prev.has_more or st.has_more
             if st.status == STATUS_SUCCESS:
                 prev.status = STATUS_SUCCESS
                 prev.rss_stage = st.rss_stage
@@ -68,6 +69,8 @@ def run_live_search(
     category: str = CATEGORY_ALL,
     upstream_page: int = 1,
     existing_seen_keys: Set[str] | None = None,
+    per_source: int | None = None,
+    max_results: int | None = None,
 ) -> EngineSearchOutput:
     clean_q = normalize_query(query)
     expanded = expand_keywords(clean_q)
@@ -76,9 +79,11 @@ def run_live_search(
     news_exhausted = False
 
     if category == CATEGORY_ALL:
+        art_ps = per_source if per_source is not None else 40
+        jur_ps = per_source if per_source is not None else 35
         with ThreadPoolExecutor(max_workers=3) as pool:
-            f_art = pool.submit(search_articles, clean_q, expanded, upstream_page, 40)
-            f_jur = pool.submit(search_journals, clean_q, expanded, upstream_page, 35)
+            f_art = pool.submit(search_articles, clean_q, expanded, upstream_page, art_ps)
+            f_jur = pool.submit(search_journals, clean_q, expanded, upstream_page, jur_ps)
             f_news = pool.submit(search_news, clean_q, expanded, upstream_page)
             art_res, art_st = f_art.result()
             jur_res, jur_st = f_jur.result()
@@ -86,9 +91,11 @@ def run_live_search(
             raw_results.extend(art_res + jur_res + news_res)
             raw_statuses.extend(art_st + jur_st + news_st)
     elif category == CATEGORY_ARTICLE:
-        raw_results, raw_statuses = search_articles(clean_q, expanded, upstream_page, 50)
+        art_ps = per_source if per_source is not None else 50
+        raw_results, raw_statuses = search_articles(clean_q, expanded, upstream_page, art_ps)
     elif category == CATEGORY_JOURNAL:
-        raw_results, raw_statuses = search_journals(clean_q, expanded, upstream_page, 50)
+        jur_ps = per_source if per_source is not None else 50
+        raw_results, raw_statuses = search_journals(clean_q, expanded, upstream_page, jur_ps)
     elif category == CATEGORY_NEWS:
         raw_results, raw_statuses, news_exhausted = search_news(clean_q, expanded, upstream_page)
 
@@ -101,6 +108,7 @@ def run_live_search(
     deduped, dup_count, updated_keys, dup_by_src = deduplicate_results(
         relevant_results,
         existing_keys=existing_seen_keys,
+        max_items=max_results,
     )
     merged_statuses = _merge_statuses(raw_statuses, dup_by_src)
 

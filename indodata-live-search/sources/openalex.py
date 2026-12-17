@@ -51,6 +51,7 @@ def search_openalex(
         )
         data = json.loads(body)
         items = data.get("results", [])
+        total_count = int((data.get("meta") or {}).get("count") or 0)
         results: List[SearchResult] = []
         for raw in items:
             title = clean_html(raw.get("title") or "")
@@ -93,9 +94,11 @@ def search_openalex(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=str(raw.get("id") or ""),
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
+        has_more = (page * min(per_page, 100)) < total_count and len(items) > 0
         return results, SourceExecutionStatus(
             source_name=source_label,
             category=category,
@@ -108,6 +111,7 @@ def search_openalex(
             supports_pagination=True,
             pagination_note=f"Page {page}, per-page {per_page}",
             elapsed_ms=elapsed,
+            has_more=has_more,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)

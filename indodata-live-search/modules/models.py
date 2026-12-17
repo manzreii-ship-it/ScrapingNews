@@ -40,6 +40,8 @@ class SearchResult:
     matched_terms: List[str] = field(default_factory=list)
     year: Optional[int] = None
     raw_metadata: Dict[str, str] = field(default_factory=dict)
+    result_id: str = ""
+    rss_guid: str = ""
 
 
 @dataclass
@@ -58,3 +60,4 @@ class SourceExecutionStatus:
     pagination_note: str = ""
     elapsed_ms: int = 0
     next_cursor_or_page: Optional[str] = None
+    has_more: bool = True

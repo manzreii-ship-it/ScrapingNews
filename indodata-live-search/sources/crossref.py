@@ -56,7 +56,9 @@ def search_crossref(
             max_retries=1,
         )
         data = json.loads(body)
-        items = data.get("message", {}).get("items", [])
+        msg = data.get("message", {})
+        items = msg.get("items", [])
+        total_results = int(msg.get("total-results") or 0)
         results: List[SearchResult] = []
         for raw in items:
             titles = raw.get("title") or []
@@ -99,9 +101,11 @@ def search_crossref(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"crossref:{doi or url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
+        has_more = (offset + len(items)) < total_results and len(items) > 0
         return results, SourceExecutionStatus(
             source_name=source_label,
             category=category,
@@ -114,6 +118,7 @@ def search_crossref(
             supports_pagination=True,
             pagination_note=f"Offset {offset}, rows {rows}",
             elapsed_ms=elapsed,
+            has_more=has_more,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)

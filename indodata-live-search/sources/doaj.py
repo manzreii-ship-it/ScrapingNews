@@ -76,9 +76,11 @@ def search_doaj(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"doaj:{raw.get('id') or doi or link_url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
+        has_more = bool(data.get("next")) or (len(items) >= min(page_size, 100))
         return results, SourceExecutionStatus(
             source_name=source_label,
             category=category,
@@ -91,6 +93,7 @@ def search_doaj(
             supports_pagination=True,
             pagination_note=f"Page {page}, pageSize {page_size}",
             elapsed_ms=elapsed,
+            has_more=has_more,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)

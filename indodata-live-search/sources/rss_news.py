@@ -135,6 +135,8 @@ def _execute_three_stage_rss(
         if rel < min_relevance:
             continue
 
+        rss_guid = (getattr(entry, "id", "") or getattr(entry, "guid", "") or "").strip()
+
         results.append(
             SearchResult(
                 title=title,
@@ -151,6 +153,7 @@ def _execute_three_stage_rss(
                 relevance_score=rel,
                 matched_terms=matched,
                 year=extract_year(pub_date),
+                rss_guid=rss_guid,
             )
         )
 
@@ -180,6 +183,7 @@ def _execute_three_stage_rss(
         supports_pagination=supports_pagination,
         pagination_note=pagination_note,
         elapsed_ms=elapsed,
+        has_more=supports_pagination and raw_count > 0,
     )
 
 

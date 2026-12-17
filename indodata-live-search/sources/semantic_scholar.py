@@ -69,9 +69,11 @@ def search_semantic_scholar(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"s2:{raw.get('paperId') or url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
+        has_more = (data.get("next") is not None) or (len(items) >= min(limit, 50))
         return results, SourceExecutionStatus(
             source_name=source_label,
             category=category,
@@ -84,6 +86,7 @@ def search_semantic_scholar(
             supports_pagination=True,
             pagination_note=f"Offset {offset}, limit {limit}",
             elapsed_ms=elapsed,
+            has_more=has_more,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)

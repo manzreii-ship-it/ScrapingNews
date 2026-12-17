@@ -65,6 +65,7 @@ def search_arxiv(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"arxiv:{url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
@@ -80,6 +81,7 @@ def search_arxiv(
             supports_pagination=True,
             pagination_note=f"Start {start}, max_results {max_results}",
             elapsed_ms=elapsed,
+            has_more=len(entries) >= min(max_results, 40),
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)
@@ -103,7 +105,9 @@ def search_pubmed(
             read_timeout=6.5,
             max_retries=1,
         )
-        ids = json.loads(search_body).get("esearchresult", {}).get("idlist", [])
+        esearch_res = json.loads(search_body).get("esearchresult", {})
+        ids = esearch_res.get("idlist", [])
+        total_pubmed = int(esearch_res.get("count") or 0)
         if not ids:
             return [], SourceExecutionStatus(
                 source_name=source_label,
@@ -114,6 +118,7 @@ def search_pubmed(
                 supports_pagination=True,
                 pagination_note=f"retstart {retstart}",
                 elapsed_ms=int((time.monotonic() - t0) * 1000),
+                has_more=False,
             )
 
         _, sum_body = fetch_with_retry(
@@ -160,6 +165,7 @@ def search_pubmed(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"pmid:{pmid}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
@@ -175,6 +181,7 @@ def search_pubmed(
             supports_pagination=True,
             pagination_note=f"retstart {retstart}, retmax {retmax}",
             elapsed_ms=elapsed,
+            has_more=(retstart + len(ids)) < total_pubmed and len(ids) > 0,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)
@@ -231,6 +238,7 @@ def search_zenodo(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"zenodo:{raw.get('id') or doi or url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
@@ -246,6 +254,7 @@ def search_zenodo(
             supports_pagination=True,
             pagination_note=f"Page {page}, size {size}",
             elapsed_ms=elapsed,
+            has_more=len(hits) >= min(size, 50),
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)
@@ -325,6 +334,7 @@ def search_openaire(
                     relevance_score=rel,
                     matched_terms=matched,
                     year=extract_year(pub_date),
+                    result_id=f"openaire:{doi or url}",
                 )
             )
         elapsed = int((time.monotonic() - t0) * 1000)
@@ -340,6 +350,7 @@ def search_openaire(
             supports_pagination=True,
             pagination_note=f"Page {page}, size {size}",
             elapsed_ms=elapsed,
+            has_more=len(items) >= min(size, 50),
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)

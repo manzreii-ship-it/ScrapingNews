@@ -197,6 +197,7 @@ def make_error_status(
         error_message=msg,
         supports_pagination=supports_pagination,
         elapsed_ms=elapsed_ms,
+        has_more=supports_pagination,
     )
 
 

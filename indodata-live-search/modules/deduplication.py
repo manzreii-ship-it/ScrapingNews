@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Dict, List, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -50,9 +51,54 @@ def normalize_title(title: str | None) -> str:
     return t
 
 
+def compute_result_hash(item: SearchResult) -> str:
+    ntitle = normalize_title(item.title)
+    curl = canonicalize_url(item.url)
+    pdate = (item.published_date or "").strip()[:10]
+    payload = f"{ntitle}|{pdate}|{curl}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def compute_result_identity_keys(item: SearchResult) -> List[str]:
+    keys: List[str] = []
+
+    rid = (item.result_id or "").strip().lower()
+    if rid:
+        keys.append(f"id:{rid}")
+
+    guid = (item.rss_guid or "").strip().lower()
+    if guid:
+        keys.append(f"guid:{guid}")
+
+    ndoi = normalize_doi(item.doi)
+    if ndoi:
+        keys.append(f"doi:{ndoi}")
+
+    curl = canonicalize_url(item.url)
+    if curl:
+        keys.append(f"curl:{curl}")
+
+    raw_url = (item.url or "").strip().lower()
+    if raw_url:
+        keys.append(f"url:{raw_url}")
+
+    keys.append(f"hash:{compute_result_hash(item)}")
+
+    ntitle = normalize_title(item.title)
+    if ntitle and len(ntitle) >= 16:
+        keys.append(f"title:{ntitle}")
+
+    pdate = (item.published_date or "").strip()[:10]
+    if ntitle and pdate:
+        keys.append(f"title_date:{ntitle}|{pdate}")
+
+    return keys
+
+
 def deduplicate_results(
     results: List[SearchResult],
     existing_keys: Set[str] | None = None,
+    max_items: int | None = None,
 ) -> Tuple[List[SearchResult], int, Set[str], Dict[str, int]]:
     seen_keys: Set[str] = set(existing_keys) if existing_keys else set()
     unique: List[SearchResult] = []
@@ -60,28 +106,10 @@ def deduplicate_results(
     duplicates_by_source: Dict[str, int] = {}
 
     for item in results:
-        keys_for_item: List[str] = []
+        if max_items is not None and len(unique) >= max_items:
+            break
 
-        ndoi = normalize_doi(item.doi)
-        if ndoi:
-            keys_for_item.append(f"doi:{ndoi}")
-
-        curl = canonicalize_url(item.url)
-        if curl:
-            keys_for_item.append(f"curl:{curl}")
-
-        raw_url = (item.url or "").strip().lower()
-        if raw_url:
-            keys_for_item.append(f"url:{raw_url}")
-
-        ntitle = normalize_title(item.title)
-        if ntitle and len(ntitle) >= 16:
-            keys_for_item.append(f"title:{ntitle}")
-
-        pdate = (item.published_date or "").strip()[:10]
-        if ntitle and pdate:
-            keys_for_item.append(f"title_date:{ntitle}|{pdate}")
-
+        keys_for_item = compute_result_identity_keys(item)
         if any(k in seen_keys for k in keys_for_item):
             duplicate_count += 1
             s_key = f"{item.category}:{item.source_name}"

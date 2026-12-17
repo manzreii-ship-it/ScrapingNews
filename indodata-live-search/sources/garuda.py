@@ -91,6 +91,7 @@ def search_garuda(
             supports_pagination=True,
             pagination_note=f"Page {page}",
             elapsed_ms=elapsed,
+            has_more=len(raw_nodes) > 0,
         )
     except Exception as exc:
         return [], make_error_status(source_label, category, exc, int((time.monotonic() - t0) * 1000), True)
@@ -202,4 +203,5 @@ def search_indonesian_university_oai(
         supports_pagination=False,
         pagination_note="OAI-PMH batch terbaru (tanpa offset halaman)",
         elapsed_ms=elapsed,
+        has_more=False,
     )
