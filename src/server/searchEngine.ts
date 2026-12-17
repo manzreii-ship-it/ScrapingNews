@@ -1,21 +1,26 @@
 import { isWithinRollingSevenYears } from "./dateFilter";
 import { deduplicateResults } from "./deduplication";
+import { filterIndonesianResults } from "./indonesiaValidator";
 import { buildQueryBatches, expandKeywords, normalizeQuery } from "./keywordExpansion";
+import { classifyExecutionStatus } from "./sourceReliability";
 import {
   searchAllNews,
-  searchArxiv,
-  searchCrossref,
-  searchDoaj,
-  searchEuropePmc,
   searchGaruda,
+  searchIndonesianInstitutionArticles,
+  searchIndonesianInstitutionWebArticles,
+  searchIndonesianJournalDirectoryIdOnly,
+  searchIndonesianOjsPortals,
   searchIndonesianUniversityOai,
-  searchOpenAire,
-  searchOpenAlex,
-  searchPubMed,
-  searchSemanticScholar,
-  searchZenodo,
+  searchNeliti,
+  searchSinta,
 } from "./sources";
-import { SearchCategory, SearchResponsePayload, SearchResultItem, SourceExecutionStatus } from "./types";
+import {
+  RejectedSourceRecord,
+  SearchCategory,
+  SearchResponsePayload,
+  SearchResultItem,
+  SourceExecutionStatus,
+} from "./types";
 
 function mergeStatuses(
   statuses: SourceExecutionStatus[],
@@ -56,31 +61,34 @@ async function runArticles(
   query: string,
   expanded: string[],
   page: number,
-  perSource: number
+  perSource: number,
+  includeJournals: boolean
 ): Promise<{ results: SearchResultItem[]; statuses: SourceExecutionStatus[] }> {
   const batches = buildQueryBatches(query, expanded);
   const altQuery = batches[1] && batches[1].toLowerCase() !== query.toLowerCase() ? batches[1] : null;
 
-  const jobs = [
-    searchCrossref(query, expanded, "ARTIKEL", page, perSource),
-    searchDoaj(query, expanded, "ARTIKEL", page, perSource),
-    searchEuropePmc(query, expanded, "ARTIKEL", page, perSource),
-    searchOpenAire(query, expanded, "ARTIKEL", page, 25),
-    searchOpenAlex(query, expanded, "ARTIKEL", page, perSource, false),
-    searchSemanticScholar(query, expanded, "ARTIKEL", page, Math.min(perSource, 35)),
-    searchArxiv(query, expanded, "ARTIKEL", page, Math.min(perSource, 30)),
-    searchPubMed(query, expanded, "ARTIKEL", page, Math.min(perSource, 30)),
-    searchZenodo(query, expanded, "ARTIKEL", page, Math.min(perSource, 25)),
-  ];
+  const [instWeb, instFeeds, neliti, ojs, dirId, altDir] = await Promise.all([
+    searchIndonesianInstitutionWebArticles(query, expanded, page),
+    page === 1 ? searchIndonesianInstitutionArticles(query, expanded) : Promise.resolve({ results: [], statuses: [] }),
+    searchNeliti(query, expanded, "ARTIKEL", page),
+    includeJournals
+      ? searchIndonesianOjsPortals(query, expanded, "ARTIKEL", page)
+      : Promise.resolve({ results: [], statuses: [] }),
+    includeJournals
+      ? searchIndonesianJournalDirectoryIdOnly(query, expanded, "ARTIKEL", page, perSource)
+      : Promise.resolve({ results: [], status: null }),
+    includeJournals && altQuery
+      ? searchIndonesianJournalDirectoryIdOnly(altQuery, expanded, "ARTIKEL", page, 25)
+      : Promise.resolve({ results: [], status: null }),
+  ]);
 
-  if (altQuery) {
-    jobs.push(searchDoaj(altQuery, expanded, "ARTIKEL", page, 25));
-  }
+  const statuses: SourceExecutionStatus[] = [instWeb.status, ...instFeeds.statuses, neliti.status, ...ojs.statuses];
+  if (dirId.status) statuses.push(dirId.status);
+  if (altDir.status) statuses.push(altDir.status);
 
-  const settled = await Promise.all(jobs);
   return {
-    results: settled.flatMap((s) => s.results),
-    statuses: settled.map((s) => s.status),
+    results: [...instWeb.results, ...instFeeds.results, ...neliti.results, ...ojs.results, ...dirId.results, ...altDir.results],
+    statuses,
   };
 }
 
@@ -88,36 +96,45 @@ async function runJournals(
   query: string,
   expanded: string[],
   page: number,
-  perSource: number,
-  skipOpenAlex: boolean
+  perSource: number
 ): Promise<{ results: SearchResultItem[]; statuses: SourceExecutionStatus[] }> {
   const batches = buildQueryBatches(query, expanded);
-  const altQuery = batches[1] && batches[1].toLowerCase() !== query.toLowerCase() ? batches[1] : null;
+  const altIdx = Math.min(page, Math.max(0, batches.length - 1));
+  const altQuery = batches.length > 1 && batches[altIdx].toLowerCase() !== query.toLowerCase() ? batches[altIdx] : null;
 
-  const jobs = [
-    searchCrossref(query, expanded, "JURNAL", page, perSource),
-    searchDoaj(query, expanded, "JURNAL", page, perSource),
-    searchEuropePmc(query, expanded, "JURNAL", page, perSource),
-    searchOpenAire(query, expanded, "JURNAL", page, 25),
-    searchGaruda(query, page),
+  const [ojs, dirId, garuda, sinta, neliti, oai, altDir] = await Promise.all([
+    searchIndonesianOjsPortals(query, expanded, "JURNAL", page),
+    searchIndonesianJournalDirectoryIdOnly(query, expanded, "JURNAL", page, perSource),
+    searchGaruda(query, expanded, "JURNAL", page),
+    searchSinta(query, expanded, "JURNAL", page),
+    searchNeliti(query, expanded, "JURNAL", page),
+    page === 1 ? searchIndonesianUniversityOai(query, expanded) : Promise.resolve({ results: [], status: null }),
+    altQuery
+      ? searchIndonesianJournalDirectoryIdOnly(altQuery, expanded, "JURNAL", page, 25)
+      : Promise.resolve({ results: [], status: null }),
+  ]);
+
+  const statuses: SourceExecutionStatus[] = [
+    ...ojs.statuses,
+    dirId.status,
+    garuda.status,
+    sinta.status,
+    neliti.status,
   ];
+  if (oai.status) statuses.push(oai.status);
+  if (altDir.status) statuses.push(altDir.status);
 
-  if (!skipOpenAlex) {
-    jobs.push(searchOpenAlex(query, expanded, "JURNAL", page, perSource, false));
-    jobs.push(searchOpenAlex(query, expanded, "JURNAL", page, 25, true));
-  }
-
-  if (page === 1) {
-    jobs.push(searchIndonesianUniversityOai(query, expanded));
-  }
-  if (altQuery) {
-    jobs.push(searchDoaj(altQuery, expanded, "JURNAL", page, 25));
-  }
-
-  const settled = await Promise.all(jobs);
   return {
-    results: settled.flatMap((s) => s.results),
-    statuses: settled.map((s) => s.status),
+    results: [
+      ...ojs.results,
+      ...dirId.results,
+      ...garuda.results,
+      ...sinta.results,
+      ...neliti.results,
+      ...oai.results,
+      ...altDir.results,
+    ],
+    statuses,
   };
 }
 
@@ -126,31 +143,32 @@ export async function runLiveSearchEngine(params: {
   category: SearchCategory;
   upstreamPage: number;
   seenKeys: string[];
+  maxResults?: number;
 }): Promise<SearchResponsePayload> {
   const cleanQuery = normalizeQuery(params.query);
   const expandedTerms = expandKeywords(cleanQuery);
   const page = Math.max(1, params.upstreamPage);
+  const maxResults = params.maxResults ?? 50;
 
   let rawResults: SearchResultItem[] = [];
   let rawStatuses: SourceExecutionStatus[] = [];
   let newsBatchesExhausted = false;
 
   if (params.category === "SEMUA") {
-    // Run Articles & News first alongside Journals without overlapping OpenAlex bursts
     const [art, jur, news] = await Promise.all([
-      runArticles(cleanQuery, expandedTerms, page, 40),
-      runJournals(cleanQuery, expandedTerms, page, 35, false),
+      runArticles(cleanQuery, expandedTerms, page, 35, false),
+      runJournals(cleanQuery, expandedTerms, page, 35),
       searchAllNews(cleanQuery, expandedTerms, page),
     ]);
     rawResults = [...art.results, ...jur.results, ...news.results];
     rawStatuses = [...art.statuses, ...jur.statuses, ...news.statuses];
     newsBatchesExhausted = news.batchesExhausted;
   } else if (params.category === "ARTIKEL") {
-    const art = await runArticles(cleanQuery, expandedTerms, page, 50);
+    const art = await runArticles(cleanQuery, expandedTerms, page, 45, true);
     rawResults = art.results;
     rawStatuses = art.statuses;
   } else if (params.category === "JURNAL") {
-    const jur = await runJournals(cleanQuery, expandedTerms, page, 50, false);
+    const jur = await runJournals(cleanQuery, expandedTerms, page, 45);
     rawResults = jur.results;
     rawStatuses = jur.statuses;
   } else {
@@ -160,11 +178,46 @@ export async function runLiveSearchEngine(params: {
     newsBatchesExhausted = news.batchesExhausted;
   }
 
-  const relevant = rawResults
-    .filter((r) => r.relevanceScore > 0 && isWithinRollingSevenYears(r.publishedDate, r.year))
-    .sort((a, b) => b.relevanceScore - a.relevanceScore || (b.publishedDate || "").localeCompare(a.publishedDate || ""));
+  // Indonesian fallback if primary round returned zero raw candidates
+  if (rawResults.length === 0 && params.category !== "BERITA") {
+    const batches = buildQueryBatches(cleanQuery, expandedTerms);
+    if (batches.length > 1) {
+      const fb = await searchIndonesianJournalDirectoryIdOnly(
+        batches[batches.length - 1],
+        expandedTerms,
+        "JURNAL",
+        page,
+        25
+      );
+      rawResults.push(...fb.results);
+      rawStatuses.push(fb.status);
+    }
+  }
 
-  const deduped = deduplicateResults(relevant, params.seenKeys);
+  const relevant = rawResults.filter(
+    (r) => r.relevanceScore > 0 && isWithinRollingSevenYears(r.publishedDate, r.year)
+  );
+
+  // Strict Indonesia-only publication origin filter before sorting & deduplication
+  const { accepted: indonesianOnly, rejected: rejectedFromGate } = filterIndonesianResults(relevant);
+  const rejectedSources: RejectedSourceRecord[] = [...rejectedFromGate];
+  for (const st of rawStatuses) {
+    if (Array.isArray(st.rejectedSources) && st.rejectedSources.length > 0) {
+      rejectedSources.push(...st.rejectedSources);
+    }
+  }
+
+  indonesianOnly.sort(
+    (a, b) => b.relevanceScore - a.relevanceScore || (b.publishedDate || "").localeCompare(a.publishedDate || "")
+  );
+
+  const deduped = deduplicateResults(indonesianOnly, params.seenKeys, maxResults);
+  const mergedStatuses = mergeStatuses(rawStatuses, deduped.duplicatesBySource);
+  const healthSummary: Record<string, number> = {};
+  for (const st of mergedStatuses) {
+    const h = classifyExecutionStatus(st);
+    healthSummary[h] = (healthSummary[h] ?? 0) + 1;
+  }
 
   return {
     query: cleanQuery,
@@ -172,9 +225,11 @@ export async function runLiveSearchEngine(params: {
     upstreamPage: page,
     expandedTerms,
     results: deduped.results,
-    statuses: mergeStatuses(rawStatuses, deduped.duplicatesBySource),
+    statuses: mergedStatuses,
     duplicateCount: deduped.duplicateCount,
     seenKeys: deduped.seenKeys,
     newsBatchesExhausted,
+    rejectedSources,
+    healthSummary,
   };
 }

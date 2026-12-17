@@ -403,6 +403,376 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(int(df_p1["No"].iloc[0]), 1)
         self.assertEqual(int(df_p2["No"].iloc[0]), 51)
 
+    def test_indonesia_source_origin_validation_and_rejection_log(self) -> None:
+        from modules.indonesia_validator import filter_indonesian_results, validate_indonesian_source
+
+        valid_items = [
+            SearchResult(
+                title="Timnas Indonesia Latihan Jelang Laga",
+                summary="Berita sepak bola nasional",
+                authors="",
+                venue="Kompas.com",
+                published_date="2026-12-10",
+                year=2026,
+                category="BERITA",
+                url="https://news.google.com/rss/articles/abc123",
+                publisher="Kompas.com",
+                source_name="Kompas.com",
+                raw_metadata={"source_url": "https://bola.kompas.com"},
+            ),
+            SearchResult(
+                title="Inovasi Kurikulum Pendidikan Jasmani",
+                summary="Penelitian di UPI Bandung",
+                authors="R. Pratama",
+                venue="Jurnal Pendidikan Jasmani Indonesia",
+                published_date="2025-06-01",
+                year=2025,
+                category="JURNAL",
+                url="https://ejournal.upi.edu/index.php/jpji/article/view/101",
+                publisher="Universitas Pendidikan Indonesia",
+                source_name="Jurnal Pendidikan Jasmani Indonesia",
+                raw_metadata={"country_code": "ID"},
+            ),
+            SearchResult(
+                title="Indonesia Economic Outlook",
+                summary="Laporan ekonomi Jakarta",
+                authors="",
+                venue="The Jakarta Post",
+                published_date="2026-11-20",
+                year=2026,
+                category="BERITA",
+                url="https://www.thejakartapost.com/business/2026/11/20/outlook.html",
+                publisher="The Jakarta Post",
+                source_name="The Jakarta Post",
+            ),
+            SearchResult(
+                title="Riset Teknologi Pangan BRIN",
+                summary="Publikasi BRIN",
+                authors="S. Aminah",
+                venue="Berita Biologi",
+                published_date="2025-08-12",
+                year=2025,
+                category="JURNAL",
+                url="https://ejournal.brin.go.id/berita_biologi/article/view/5706",
+                publisher="Badan Riset dan Inovasi Nasional (BRIN)",
+                source_name="BRIN E-Journal",
+                raw_metadata={"country_code": "ID"},
+            ),
+        ]
+
+        for it in valid_items:
+            verdict = validate_indonesian_source(it)
+            self.assertTrue(verdict.accepted, f"Expected valid Indonesian item to pass: {it.url} -> {verdict.reason}")
+
+        invalid_items = [
+            # Foreign company using .id domain
+            SearchResult(
+                title="Promo Layanan Digital",
+                summary="Portal asing domain .co.id",
+                authors="",
+                venue="Yahoo Indonesia",
+                published_date="2026-10-01",
+                year=2026,
+                category="BERITA",
+                url="https://id.news.yahoo.com/artikel-1",
+                publisher="Yahoo",
+                source_name="Yahoo Indonesia",
+            ),
+            SearchResult(
+                title="Analisis Saham TradingView",
+                summary="Subdomain id. pada platform AS",
+                authors="",
+                venue="TradingView",
+                published_date="2026-12-01",
+                year=2026,
+                category="BERITA",
+                url="https://news.google.com/rss/articles/tv1",
+                publisher="TradingView",
+                source_name="TradingView",
+                raw_metadata={"source_url": "https://id.tradingview.com"},
+            ),
+            # Foreign media (Goal.com / BBC / Al Jazeera / NYT / DW / Bernama)
+            SearchResult(
+                title="Liga Inggris Pekan Ini",
+                summary="Sepak bola luar negeri",
+                authors="",
+                venue="Goal.com",
+                published_date="2026-12-12",
+                year=2026,
+                category="BERITA",
+                url="https://news.google.com/rss/articles/goal1",
+                publisher="Goal.com",
+                source_name="Goal.com",
+                raw_metadata={"source_url": "https://www.goal.com"},
+            ),
+            SearchResult(
+                title="Berita Malaysia",
+                summary="Media Malaysia",
+                authors="",
+                venue="Berita Harian",
+                published_date="2026-12-12",
+                year=2026,
+                category="BERITA",
+                url="https://www.bharian.com.my/sukan/bola/1",
+                publisher="Berita Harian Malaysia",
+                source_name="Berita Harian",
+            ),
+            # Forbidden international academic aggregators / spoofed publisher name
+            SearchResult(
+                title="Paper Tentang Indonesia",
+                summary="Topik Indonesia tapi penerbit asing",
+                authors="J. Doe",
+                venue="arXiv Preprint",
+                published_date="2026-01-10",
+                year=2026,
+                category="ARTIKEL",
+                url="https://arxiv.org/abs/2601.0001",
+                publisher="Cornell University / arXiv",
+                source_name="arXiv",
+            ),
+            SearchResult(
+                title="Spoofed Crossref Item",
+                summary="Tidak boleh lewat meski label publisher diubah",
+                authors="A. Author",
+                venue="International Journal",
+                published_date="2026-02-01",
+                year=2026,
+                category="JURNAL",
+                url="https://link.springer.com/article/10.1007/test",
+                publisher="Universitas Indonesia",
+                source_name="Jurnal Indonesia",
+            ),
+            SearchResult(
+                title="Google News Tanpa Sumber Penerbit",
+                summary="Tidak dapat diverifikasi asalnya",
+                authors="",
+                venue="Google News ID",
+                published_date="2026-12-01",
+                year=2026,
+                category="BERITA",
+                url="https://news.google.com/rss/articles/unknown",
+                publisher="Google News",
+                source_name="Google News",
+            ),
+            SearchResult(
+                title="Domain .id Tidak Terverifikasi",
+                summary="Blog anonim .web.id tanpa penerbit valid",
+                authors="",
+                venue="Blog Pribadi",
+                published_date="2026-12-01",
+                year=2026,
+                category="ARTIKEL",
+                url="https://randomblog.web.id/post",
+                publisher="Anonim",
+                source_name="Blog Pribadi",
+            ),
+        ]
+
+        accepted, rejected = filter_indonesian_results(valid_items + invalid_items)
+        self.assertEqual(len(accepted), len(valid_items))
+        self.assertEqual(len(rejected), len(invalid_items))
+
+    def test_disabled_international_source_wrappers(self) -> None:
+        from modules.models import STATUS_DISABLED
+        from sources.arxiv_pubmed import search_arxiv, search_openaire, search_pubmed, search_zenodo
+        from sources.crossref import search_crossref
+        from sources.doaj import search_doaj
+        from sources.europe_pmc import search_europe_pmc
+        from sources.openalex import search_openalex
+        from sources.semantic_scholar import search_semantic_scholar
+
+        for fn in (
+            lambda: search_crossref("bola", ["bola"], "ARTIKEL"),
+            lambda: search_openalex("bola", ["bola"], "JURNAL"),
+            lambda: search_europe_pmc("bola", ["bola"], "JURNAL"),
+            lambda: search_semantic_scholar("bola", ["bola"], "ARTIKEL"),
+            lambda: search_arxiv("bola", ["bola"], "ARTIKEL"),
+            lambda: search_pubmed("bola", ["bola"], "ARTIKEL"),
+            lambda: search_zenodo("bola", ["bola"], "ARTIKEL"),
+            lambda: search_openaire("bola", ["bola"], "JURNAL"),
+            lambda: search_doaj("bola", ["bola"], "JURNAL"),
+        ):
+            res, st = fn()
+            self.assertEqual(res, [])
+            self.assertEqual(st.status, STATUS_DISABLED)
+            self.assertFalse(st.has_more)
+
+    def test_source_reliability_circuit_breaker_rotation_and_ttl_cache(self) -> None:
+        from modules.models import STATUS_CONNECTION_ERROR, STATUS_RATE_LIMITED, STATUS_TIMEOUT
+        from modules.source_reliability import (
+            CIRCUIT_CLOSED,
+            CIRCUIT_HALF_OPEN,
+            CIRCUIT_OPEN,
+            HEALTH_ACTIVE,
+            HEALTH_DEGRADED,
+            HEALTH_RATE_LIMITED,
+            HEALTH_TEMPORARILY_UNAVAILABLE,
+            HEALTH_UNSUPPORTED,
+            SourceHealthMonitor,
+            TTLResponseCache,
+            classify_execution_status,
+        )
+
+        mon = SourceHealthMonitor(failure_threshold=2, circuit_open_seconds=0.15, degraded_latency_ms=3000.0)
+        self.assertTrue(mon.allow_request("sinta", "sinta.kemdikbud.go.id")[0])
+        mon.record_failure("sinta", "sinta.kemdikbud.go.id", 1200, http_status=503, reason="HTTP 503")
+        self.assertEqual(mon.snapshot()["sinta"].health_state, HEALTH_DEGRADED)
+        mon.record_failure("sinta", "sinta.kemdikbud.go.id", 1200, http_status=503, reason="HTTP 503")
+        snap = mon.snapshot()["sinta"]
+        self.assertEqual(snap.circuit_state, CIRCUIT_OPEN)
+        self.assertEqual(snap.health_state, HEALTH_TEMPORARILY_UNAVAILABLE)
+        self.assertFalse(mon.allow_request("sinta", "sinta.kemdikbud.go.id")[0])
+
+        # Wait past recovery window (0.15s) -> note jitter adds 1-5s; manually test half-open transition via record
+        mon._records["sinta"].open_until_ts = 0.0
+        allowed, _ = mon.allow_request("sinta", "sinta.kemdikbud.go.id")
+        self.assertTrue(allowed)
+        self.assertEqual(mon.snapshot()["sinta"].circuit_state, CIRCUIT_HALF_OPEN)
+        mon.record_success("sinta", "sinta.kemdikbud.go.id", 420, http_status=200, new_items=5)
+        self.assertEqual(mon.snapshot()["sinta"].circuit_state, CIRCUIT_CLOSED)
+        self.assertEqual(mon.snapshot()["sinta"].health_state, HEALTH_ACTIVE)
+
+        # Rate-limit cooldown check
+        mon.record_failure(
+            "garuda",
+            "garuda.kemdikbud.go.id",
+            300,
+            http_status=429,
+            reason="HTTP 429",
+            rate_limited=True,
+            retry_after_sec=5.0,
+        )
+        self.assertEqual(mon.snapshot()["garuda"].health_state, HEALTH_RATE_LIMITED)
+        self.assertFalse(mon.allow_request("garuda", "garuda.kemdikbud.go.id")[0])
+
+        # Smart source rotation ranks healthy faster sources ahead of cooldown/open/slow sources
+        mon.record_success("brin", "ejournal.brin.go.id", 210, http_status=200, new_items=10)
+        mon.record_success("undip", "ejournal.undip.ac.id", 4200, http_status=200, new_items=4)
+        ranked = mon.rank_sources(["garuda", "undip", "brin"], key_fn=lambda x: x)
+        self.assertEqual(ranked[0], "brin")
+        self.assertEqual(ranked[-1], "garuda")
+
+        # Availability classifier checks
+        self.assertEqual(
+            classify_execution_status(SourceExecutionStatus(source_name="A", category="JURNAL", status=STATUS_SUCCESS, elapsed_ms=400)),
+            HEALTH_ACTIVE,
+        )
+        self.assertEqual(
+            classify_execution_status(SourceExecutionStatus(source_name="B", category="JURNAL", status=STATUS_RATE_LIMITED, elapsed_ms=200)),
+            HEALTH_RATE_LIMITED,
+        )
+        self.assertEqual(
+            classify_execution_status(SourceExecutionStatus(source_name="C", category="JURNAL", status=STATUS_TIMEOUT, elapsed_ms=4500)),
+            HEALTH_TEMPORARILY_UNAVAILABLE,
+        )
+        self.assertEqual(
+            classify_execution_status(SourceExecutionStatus(source_name="D", category="JURNAL", status=STATUS_CONNECTION_ERROR, error_message="HTTP 403 Forbidden", elapsed_ms=150)),
+            HEALTH_UNSUPPORTED,
+        )
+
+        # TTL Cache verification
+        cache = TTLResponseCache(max_entries=2)
+        cache.set("k1", "payload-1", ttl_seconds=5.0)
+        self.assertEqual(cache.get("k1"), "payload-1")
+        cache.set("k2", "payload-2", ttl_seconds=0.0)
+        self.assertIsNone(cache.get("k2"))
+
+    def test_rolling_seven_year_boundary_and_dynamic_cutoff(self) -> None:
+        # 1. Dynamic cutoff relative to actual system clock
+        now_actual = dt.datetime.now(dt.timezone.utc)
+        dynamic_cutoff = get_rolling_seven_year_cutoff()
+        self.assertEqual(dynamic_cutoff.year, now_actual.year - 7)
+        self.assertEqual(dynamic_cutoff.month, now_actual.month)
+
+        # 2. Exact boundary on today's reference (2026-12-17 -> cutoff 2019-12-17)
+        ref = dt.datetime(2026, 12, 17, 8, 0, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(get_rolling_seven_year_cutoff(ref), dt.datetime(2019, 12, 17, 0, 0, 0, tzinfo=dt.timezone.utc))
+        self.assertTrue(is_within_rolling_seven_years("2019-12-17", now=ref))
+        self.assertFalse(is_within_rolling_seven_years("2019-12-16", now=ref))
+
+        # 3. Leap-year boundary (2024-02-29 -> cutoff 2017-02-28)
+        leap_ref = dt.datetime(2024, 2, 29, 12, 0, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(get_rolling_seven_year_cutoff(leap_ref), dt.datetime(2017, 2, 28, 0, 0, 0, tzinfo=dt.timezone.utc))
+        self.assertTrue(is_within_rolling_seven_years("2017-02-28", now=leap_ref))
+        self.assertFalse(is_within_rolling_seven_years("2017-02-27", now=leap_ref))
+
+        # 4. Indonesian month names, leap-day validation, invalid calendar dates, & future-manipulated dates
+        self.assertTrue(is_within_rolling_seven_years("17 Desember 2026", now=ref))
+        self.assertTrue(is_within_rolling_seven_years("2024-02-29", now=ref))
+        self.assertFalse(is_within_rolling_seven_years("2025-02-29", now=ref))
+        self.assertFalse(is_within_rolling_seven_years("2026-02-30", now=ref))
+        self.assertFalse(is_within_rolling_seven_years("2026-04-31", now=ref))
+        self.assertFalse(is_within_rolling_seven_years("2027-06-15", now=ref))
+        self.assertFalse(is_within_rolling_seven_years("2099-01-01", now=ref))
+        self.assertFalse(is_within_rolling_seven_years(None, fallback_year=None, now=ref))
+
+    def test_session_isolation_new_keyword_and_rerun_preservation(self) -> None:
+        def stub_search(
+            query: str,
+            category: str,
+            upstream_page: int,
+            existing_seen_keys: Set[str] | None,
+            per_source: int,
+            max_results: int,
+        ) -> _StubEngineOutput:
+            del per_source
+            base = (upstream_page - 1) * 50
+            batch = [
+                SearchResult(
+                    title=f"{query} Item #{i}",
+                    summary="Ringkasan",
+                    authors="Penulis",
+                    venue="Kompas.com",
+                    published_date="2026-12-01",
+                    year=2026,
+                    category="BERITA",
+                    url=f"https://www.kompas.com/{query.lower()}/{i}",
+                    source_name="Kompas.com",
+                    result_id=f"{query}:{i}",
+                )
+                for i in range(base + 1, base + 55)
+            ]
+            deduped, dup_c, updated_keys, _ = deduplicate_results(
+                batch, existing_keys=existing_seen_keys, max_items=max_results
+            )
+            return _StubEngineOutput(
+                query=query,
+                expanded_terms=[query],
+                category=category,
+                upstream_page=upstream_page,
+                results=deduped,
+                statuses=[
+                    SourceExecutionStatus(
+                        source_name="Kompas.com",
+                        category="BERITA",
+                        status=STATUS_SUCCESS,
+                        count=len(deduped),
+                        supports_pagination=True,
+                        has_more=True,
+                    )
+                ],
+                duplicate_count=dup_c,
+                seen_keys=updated_keys,
+                news_batches_exhausted=False,
+            )
+
+        s_bola = SessionPaginationState("Bola", "SEMUA", search_fn=stub_search)
+        s_bola.fetch_next_upstream_page()
+        s_bola.go_next()
+        # Simulate Streamlit rerun reading existing session state
+        self.assertEqual(s_bola.current_ui_page, 2)
+        self.assertEqual(len(s_bola.get_current_page_items()), 50)
+        self.assertEqual(s_bola.upstream_pages_fetched, 2)
+
+        # New keyword creates isolated session at page 1 without inheriting Bola's cursor or page
+        s_pend = SessionPaginationState("Pendidikan", "SEMUA", search_fn=stub_search)
+        s_pend.fetch_next_upstream_page()
+        self.assertEqual(s_pend.current_ui_page, 1)
+        self.assertEqual(s_pend.upstream_pages_fetched, 1)
+        self.assertEqual(len(s_pend.get_current_page_items()), 50)
+        self.assertTrue(all("Pendidikan" in item.title for item in s_pend.get_current_page_items()))
+        self.assertEqual(s_bola.current_ui_page, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

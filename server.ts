@@ -46,12 +46,17 @@ async function startServer() {
       const seenKeys = Array.isArray(req.body?.seenKeys)
         ? req.body.seenKeys.filter((k: unknown): k is string => typeof k === "string").slice(0, 20000)
         : [];
+      const maxResults =
+        typeof req.body?.maxResults === "number" && Number.isFinite(req.body.maxResults)
+          ? Math.max(1, Math.min(50, Math.floor(req.body.maxResults)))
+          : 50;
 
       const payload = await runLiveSearchEngine({
         query: rawQuery,
         category,
         upstreamPage,
         seenKeys,
+        maxResults,
       });
       return res.json(payload);
     } catch (err) {

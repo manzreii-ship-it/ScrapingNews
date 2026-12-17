@@ -33,7 +33,7 @@ export default function App() {
   const [queryInput, setQueryInput] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
 
-  const [results, setResults] = useState<SearchResultItem[]>([]);
+  const [pages, setPages] = useState<Record<number, SearchResultItem[]>>({});
   const [seenKeys, setSeenKeys] = useState<string[]>([]);
   const [upstreamPagesFetched, setUpstreamPagesFetched] = useState(0);
   const [upstreamExhausted, setUpstreamExhausted] = useState(false);
@@ -41,13 +41,15 @@ export default function App() {
   const [isSearching, setIsSearching] = useState(false);
   const [isFetchingNext, setIsFetchingNext] = useState(false);
   const [searchError, setSearchError] = useState("");
+  const [exhaustedMessage, setExhaustedMessage] = useState("");
   const [uiPage, setUiPage] = useState<number>(1);
   const [exportingType, setExportingType] = useState<"csv" | "xlsx" | null>(null);
 
   async function fetchBatch(
     targetQuery: string,
     upstreamPage: number,
-    currentSeenKeys: string[]
+    currentSeenKeys: string[],
+    maxResults: number
   ): Promise<SearchResponsePayload> {
     const response = await fetch("/api/search", {
       method: "POST",
@@ -57,6 +59,7 @@ export default function App() {
         category: "SEMUA",
         upstreamPage,
         seenKeys: currentSeenKeys,
+        maxResults,
       }),
     });
     if (!response.ok) {
@@ -64,6 +67,55 @@ export default function App() {
       throw new Error(errPayload.error || `Permintaan gagal (HTTP ${response.status})`);
     }
     return (await response.json()) as SearchResponsePayload;
+  }
+
+  async function collectLivePage(
+    targetQuery: string,
+    startUpstreamPage: number,
+    initialSeen: string[]
+  ): Promise<{
+    items: SearchResultItem[];
+    nextSeen: string[];
+    lastUpstreamPage: number;
+    exhausted: boolean;
+  }> {
+    const collected: SearchResultItem[] = [];
+    let runningSeen = [...initialSeen];
+    let currentUpstream = startUpstreamPage;
+    let consecutiveEmpty = 0;
+    let exhausted = false;
+
+    for (let round = 0; round < 3; round++) {
+      const remaining = PAGE_SIZE - collected.length;
+      if (remaining <= 0) break;
+      currentUpstream += 1;
+      const data = await fetchBatch(targetQuery, currentUpstream, runningSeen, remaining);
+      runningSeen = data.seenKeys;
+      if (data.results.length > 0) {
+        collected.push(...data.results.slice(0, remaining));
+        consecutiveEmpty = 0;
+      } else {
+        consecutiveEmpty += 1;
+        if (consecutiveEmpty >= 2) {
+          exhausted = true;
+          break;
+        }
+      }
+      const anyMoreUpstream =
+        !data.newsBatchesExhausted ||
+        data.statuses.some((s) => s.supportsPagination && s.status === "BERHASIL");
+      if (!anyMoreUpstream && collected.length < PAGE_SIZE) {
+        exhausted = true;
+        break;
+      }
+    }
+
+    return {
+      items: collected.slice(0, PAGE_SIZE),
+      nextSeen: runningSeen,
+      lastUpstreamPage: currentUpstream,
+      exhausted,
+    };
   }
 
   async function executeInitialSearch(targetQuery: string) {
@@ -75,17 +127,24 @@ export default function App() {
 
     setHasSearched(true);
     setSearchError("");
+    setExhaustedMessage("");
     setIsSearching(true);
     setActiveQuery(clean);
+    setPages({});
+    setSeenKeys([]);
+    setUpstreamPagesFetched(0);
     setUiPage(1);
     setUpstreamExhausted(false);
 
     try {
-      const data = await fetchBatch(clean, 1, []);
-      setResults(data.results);
-      setSeenKeys(data.seenKeys);
-      setUpstreamPagesFetched(data.upstreamPage);
-      setUpstreamExhausted(data.results.length === 0);
+      const res = await collectLivePage(clean, 0, []);
+      setPages(res.items.length > 0 ? { 1: res.items } : {});
+      setSeenKeys(res.nextSeen);
+      setUpstreamPagesFetched(res.lastUpstreamPage);
+      setUpstreamExhausted(res.exhausted || res.items.length === 0);
+      if (res.items.length === 0) {
+        setExhaustedMessage("Tidak ada hasil ditemukan untuk kata kunci tersebut.");
+      }
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Gagal terhubung ke mesin pencari.");
     } finally {
@@ -95,10 +154,11 @@ export default function App() {
 
   async function handleNextPage() {
     const targetPage = safeUiPage + 1;
-    const neededCount = targetPage * PAGE_SIZE;
 
-    if (results.length >= neededCount || safeUiPage < totalPages) {
+    // Return cached page if user previously went Previous -> Next
+    if (pages[targetPage] && pages[targetPage].length > 0) {
       setUiPage(targetPage);
+      setExhaustedMessage("");
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
@@ -107,34 +167,21 @@ export default function App() {
 
     setIsFetchingNext(true);
     setSearchError("");
-
-    let runningResults = [...results];
-    let runningSeen = [...seenKeys];
-    let runningUpstream = upstreamPagesFetched;
-    let exhausted = false;
+    setExhaustedMessage("");
 
     try {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (runningResults.length >= neededCount) break;
-        runningUpstream += 1;
-        const data = await fetchBatch(activeQuery, runningUpstream, runningSeen);
-        runningSeen = data.seenKeys;
-        if (data.results.length === 0) {
-          exhausted = true;
-          break;
-        }
-        runningResults = [...runningResults, ...data.results];
-      }
+      const res = await collectLivePage(activeQuery, upstreamPagesFetched, seenKeys);
+      setSeenKeys(res.nextSeen);
+      setUpstreamPagesFetched(res.lastUpstreamPage);
 
-      setResults(runningResults);
-      setSeenKeys(runningSeen);
-      setUpstreamPagesFetched(runningUpstream);
-      setUpstreamExhausted(exhausted);
-
-      const newTotalPages = Math.max(1, Math.ceil(runningResults.length / PAGE_SIZE));
-      if (targetPage <= newTotalPages) {
+      if (res.items.length > 0) {
+        setPages((prev) => ({ ...prev, [targetPage]: res.items }));
         setUiPage(targetPage);
+        setUpstreamExhausted(res.exhausted);
         window.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        setUpstreamExhausted(true);
+        setExhaustedMessage("Tidak ada hasil baru untuk halaman berikutnya.");
       }
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "Gagal mengambil halaman berikutnya.");
@@ -153,14 +200,21 @@ export default function App() {
     setSearchError("");
   }
 
-  const totalPages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
+  const loadedPageNumbers = useMemo(
+    () =>
+      Object.keys(pages)
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && pages[n]?.length > 0)
+        .sort((a, b) => a - b),
+    [pages]
+  );
+  const totalPages = Math.max(1, loadedPageNumbers.length > 0 ? loadedPageNumbers[loadedPageNumbers.length - 1] : 1);
   const safeUiPage = Math.min(uiPage, totalPages);
   const pageStartIndex = (safeUiPage - 1) * PAGE_SIZE + 1;
 
   const visibleResults = useMemo(() => {
-    const start = (safeUiPage - 1) * PAGE_SIZE;
-    return results.slice(start, start + PAGE_SIZE);
-  }, [results, safeUiPage]);
+    return (pages[safeUiPage] ?? []).slice(0, PAGE_SIZE);
+  }, [pages, safeUiPage]);
 
   async function handleExportActivePage(kind: "csv" | "xlsx") {
     if (visibleResults.length === 0) return;
@@ -390,6 +444,12 @@ export default function App() {
                     </article>
                   );
                 })}
+              </div>
+            )}
+
+            {exhaustedMessage && visibleResults.length > 0 && upstreamExhausted && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600 text-center">
+                {exhaustedMessage}
               </div>
             )}
 

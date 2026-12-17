@@ -40,6 +40,7 @@ class SessionPaginationState:
         self.news_batches_exhausted: bool = False
         self.upstream_exhausted: bool = False
         self.exhausted_message: str = ""
+        self.rejected_sources: List[Any] = []
 
     @property
     def seen_keys(self) -> Set[str]:
@@ -104,6 +105,8 @@ class SessionPaginationState:
         self.upstream_pages_fetched = next_up
         self.statuses = output.statuses
         self.news_batches_exhausted = output.news_batches_exhausted
+        if getattr(output, "rejected_sources", None):
+            self.rejected_sources.extend(output.rejected_sources)
 
         any_more = self._record_source_capabilities(output.statuses)
         if not any_more and output.news_batches_exhausted:

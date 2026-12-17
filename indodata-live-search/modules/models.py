@@ -17,6 +17,7 @@ STATUS_TIMEOUT = "TIMEOUT"
 STATUS_SERVER_ERROR = "SERVER ERROR"
 STATUS_CONNECTION_ERROR = "CONNECTION ERROR"
 STATUS_PARSE_ERROR = "PARSE ERROR"
+STATUS_DISABLED = "DINONAKTIFKAN (NON-INDONESIA)"
 
 # Backward-compatible alias
 STATUS_NO_RESULTS = STATUS_NO_RELEVANT
@@ -61,3 +62,4 @@ class SourceExecutionStatus:
     elapsed_ms: int = 0
     next_cursor_or_page: Optional[str] = None
     has_more: bool = True
+    rejected_sources: List[Dict[str, str]] = field(default_factory=list)

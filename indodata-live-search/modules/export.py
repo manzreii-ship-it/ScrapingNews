@@ -42,12 +42,12 @@ def results_to_dataframe(results: List[SearchResult], start_index: int = 1) -> p
 
 
 def export_csv_bytes(results: List[SearchResult], start_index: int = 1) -> bytes:
-    df = results_to_dataframe(results, start_index=start_index)
+    df = results_to_dataframe(results[:50], start_index=start_index)
     return df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
 
 
 def export_xlsx_bytes(results: List[SearchResult], start_index: int = 1) -> bytes:
-    df = results_to_dataframe(results, start_index=start_index)
+    df = results_to_dataframe(results[:50], start_index=start_index)
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="Hasil Pencarian")

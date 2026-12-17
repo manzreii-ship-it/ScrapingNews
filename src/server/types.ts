@@ -8,7 +8,8 @@ export type SourceStatusCode =
   | "TIMEOUT"
   | "SERVER ERROR"
   | "CONNECTION ERROR"
-  | "PARSE ERROR";
+  | "PARSE ERROR"
+  | "DINONAKTIFKAN (NON-INDONESIA)";
 
 export type RssStageCode =
   | "BERHASIL"
@@ -36,6 +37,16 @@ export interface SearchResultItem {
   sourceName: string;
   relevanceScore: number;
   matchedTerms: string[];
+  sourceUrl?: string;
+  countryCode?: string;
+}
+
+export interface RejectedSourceRecord {
+  sourceName: string;
+  publisher: string;
+  url: string;
+  domain: string;
+  reason: string;
 }
 
 export interface SourceExecutionStatus {
@@ -52,6 +63,7 @@ export interface SourceExecutionStatus {
   supportsPagination: boolean;
   paginationNote: string;
   elapsedMs: number;
+  rejectedSources?: RejectedSourceRecord[];
 }
 
 export interface SearchResponsePayload {
@@ -64,4 +76,6 @@ export interface SearchResponsePayload {
   duplicateCount: number;
   seenKeys: string[];
   newsBatchesExhausted?: boolean;
+  rejectedSources?: RejectedSourceRecord[];
+  healthSummary?: Record<string, number>;
 }

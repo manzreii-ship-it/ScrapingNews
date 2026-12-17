@@ -11,15 +11,11 @@ Universal Live Article, Journal & News Search Engine berbasis **Python + Streaml
 - **Pagination Asli**: Tombol `Previous` dan `Next` yang mengambil batch halaman berikutnya langsung dari sumber asli sambil mempertahankan hasil halaman sebelumnya di `st.session_state`.
 - **Export Lengkap**: Download **CSV** (UTF-8 BOM) dan **Excel XLSX** untuk seluruh hasil yang terkumpul selama sesi pencarian aktif.
 
-## Daftar API & Sumber Data yang Digunakan
-1. **Crossref API** (`https://api.crossref.org/works`) — Artikel & Jurnal ilmiah (pagination `offset` + `rows`).
-2. **DOAJ API** (`https://doaj.org/api/search/articles/`) — Jurnal Open Access (pagination `page` + `pageSize`).
-3. **Europe PMC REST API** (`https://www.ebi.ac.uk/europepmc/webservices/rest/search`) — Artikel & Jurnal riset biomedis/multidisiplin (pagination `page` + `pageSize`).
-4. **OpenAlex API** (`https://api.openalex.org/works`) — Artikel, Jurnal global & filter Jurnal Indonesia (`primary_location.source.country_code:ID`).
-5. **Semantic Scholar Graph API** (`https://api.semanticscholar.org/graph/v1/paper/search`) — Literatur ilmiah & sitasi (dengan deteksi `RATE LIMITED` otomatis).
-6. **arXiv API** (`https://export.arxiv.org/api/query`) & **PubMed NCBI E-utilities** (`esearch.fcgi` + `esummary.fcgi`) & **Zenodo API** (`https://zenodo.org/api/records`).
-7. **GARUDA & OAI-PMH Jurnal Universitas Indonesia** (`garuda.kemdikbud.go.id`, `jurnal.ugm.ac.id`, `scholarhub.ui.ac.id`) — dengan penanganan timeout/fallback otomatis.
-8. **Berita Live RSS**: Google News RSS (Indonesia & Global), Antara News (Terkini, Dunia, Ekonomi, Tekno), CNN Indonesia (Nasional, Internasional, Ekonomi, Teknologi), CNBC Indonesia (News, Market, Tech), Tempo (Nasional, Bisnis), Republika, Liputan6, Okezone, BBC World, Al Jazeera, NYT World, DW World.
+## Daftar Sumber Data Khusus Indonesia (Indonesia-Only)
+1. **Berita Nasional Indonesia (RSS & Media Indonesia Terverifikasi)**: ANTARA News, detikcom (detikNews, Finance, Inet, Health, Sport, Sepakbola), CNN Indonesia, CNBC Indonesia, Tempo, Republika, Media Indonesia, Liputan6, Katadata, Kumparan, Okezone, Sindonews, VIVA, serta penelusuran media Indonesia terverifikasi (Kompas, Tribunnews, Bisnis Indonesia, Kontan, Tirto, IDN Times, Suara, Merdeka, Jawa Pos, dll.).
+2. **Jurnal & Repositori Perguruan Tinggi Indonesia (OJS & OAI-PMH)**: BRIN E-Journal, UNDIP, IPB University, UNS, UMM, UNY, UII, UIN Syarif Hidayatullah Jakarta, UNHAS, USU TALENTA, UNAND, UI ScholarHub, ITB Journals, UB Journal, Telkom University OpenLibrary, GARUDA Kemdikbud, Neliti, serta Jurnal Nasional Indonesia terverifikasi (`country:ID`).
+3. **Artikel Institusi & Universitas Indonesia**: Feed resmi UGM, UNDIP, Universitas Brawijaya, UII, Telkom University, serta publikasi ilmiah institusi Indonesia terverifikasi.
+4. **Validasi Asal Sumber**: Seluruh media & sumber akademik internasional (`BBC`, `Al Jazeera`, `NYT`, `DW`, `Google News Global`, `Bing News Global`, `arXiv`, `PubMed`, `Europe PMC`, `OpenAIRE`, `Semantic Scholar`, `OpenAlex`, `Crossref`, `Zenodo`) dinonaktifkan. Setiap hasil melewati validator asal penerbit/institusi Indonesia sebelum ditampilkan.
 
 ## Menjalankan Secara Lokal
 ```bash

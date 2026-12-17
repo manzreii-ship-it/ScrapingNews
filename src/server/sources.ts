@@ -1,14 +1,9 @@
-import { getRollingSevenYearCutoffIso } from "./dateFilter";
 import { XMLParser } from "fast-xml-parser";
-import {
-  ConnectionError,
-  RateLimitedError,
-  ServerHttpError,
-  TimeoutError,
-  fetchAdaptiveText,
-} from "./httpClient";
+import { fetchAdaptiveText } from "./httpClient";
+import { validateIndonesianSource } from "./indonesiaValidator";
 import { buildQueryBatches, computeRelevance } from "./keywordExpansion";
-import { SearchResultItem, SourceExecutionStatus, SourceStatusCode } from "./types";
+import { sourceMonitor } from "./sourceReliability";
+import { RejectedSourceRecord, SearchResultItem, SourceExecutionStatus, SourceStatusCode } from "./types";
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -65,12 +60,13 @@ function makeId(prefix: string, seed: string, idx: number): string {
   return `${prefix}-${Math.abs(hash).toString(36)}-${idx}`;
 }
 
-function classifyError(err: unknown): { status: SourceStatusCode; message: string } {
-  if (err instanceof RateLimitedError) return { status: "RATE LIMITED", message: err.message };
-  if (err instanceof TimeoutError) return { status: "TIMEOUT", message: err.message };
-  if (err instanceof ServerHttpError) return { status: "SERVER ERROR", message: err.message };
-  if (err instanceof ConnectionError) return { status: "CONNECTION ERROR", message: err.message };
-  return { status: "CONNECTION ERROR", message: err instanceof Error ? err.message : String(err) };
+function extractOjsDate(text: string): string {
+  const mIso = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (mIso) return mIso[1];
+  const mYm = text.match(/\b(20\d{2}-\d{2})\b/);
+  if (mYm) return mYm[1];
+  const mY = text.match(/\b(20\d{2}|19\d{2})\b/);
+  return mY ? mY[1] : "";
 }
 
 function makeErrorStatus(
@@ -80,7 +76,14 @@ function makeErrorStatus(
   elapsedMs: number,
   supportsPagination = true
 ): SourceExecutionStatus {
-  const { status, message } = classifyError(err);
+  const msg = err instanceof Error ? err.message : String(err);
+  const status: SourceStatusCode = msg.includes("429")
+    ? "RATE LIMITED"
+    : msg.toLowerCase().includes("timeout")
+    ? "TIMEOUT"
+    : msg.includes("HTTP 5")
+    ? "SERVER ERROR"
+    : "CONNECTION ERROR";
   return {
     sourceName,
     category,
@@ -91,153 +94,345 @@ function makeErrorStatus(
     parsedItemsCount: 0,
     relevantCount: 0,
     duplicateCount: 0,
-    errorMessage: message,
+    errorMessage: msg,
     supportsPagination,
     paginationNote: "",
     elapsedMs,
   };
 }
 
-export async function searchCrossref(
+export const INDONESIAN_OJS_PORTALS = [
+  {
+    name: "BRIN E-Journal",
+    institution: "Badan Riset dan Inovasi Nasional (BRIN)",
+    url: "https://ejournal.brin.go.id/index.php/index/search/search",
+  },
+  {
+    name: "UNDIP E-Journal",
+    institution: "Universitas Diponegoro",
+    url: "https://ejournal.undip.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "IPB Journal",
+    institution: "Institut Pertanian Bogor (IPB University)",
+    url: "https://journal.ipb.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "UNS Jurnal",
+    institution: "Universitas Sebelas Maret",
+    url: "https://jurnal.uns.ac.id/index/search/search",
+  },
+  {
+    name: "UMM E-Journal",
+    institution: "Universitas Muhammadiyah Malang",
+    url: "https://ejournal.umm.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "UNY Journal",
+    institution: "Universitas Negeri Yogyakarta",
+    url: "https://journal.uny.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "UII Journal",
+    institution: "Universitas Islam Indonesia",
+    url: "https://journal.uii.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "UIN Jakarta Journal",
+    institution: "UIN Syarif Hidayatullah Jakarta",
+    url: "https://journal.uinjkt.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "UNHAS Journal",
+    institution: "Universitas Hasanuddin",
+    url: "https://journal.unhas.ac.id/index.php/index/search/search",
+  },
+  {
+    name: "USU TALENTA Journal",
+    institution: "Universitas Sumatera Utara",
+    url: "https://talenta.usu.ac.id/index/search/search",
+  },
+  {
+    name: "UNAND Jurnal Kesehatan",
+    institution: "Universitas Andalas",
+    url: "https://jurnal.fk.unand.ac.id/index.php/jka/search/search",
+  },
+];
+
+export const INDONESIAN_INSTITUTION_FEEDS = [
+  { name: "Berita UGM", institution: "Universitas Gadjah Mada", url: "https://ugm.ac.id/id/feed/" },
+  { name: "Berita UNDIP", institution: "Universitas Diponegoro", url: "https://www.undip.ac.id/feed" },
+  { name: "Prasetya UB", institution: "Universitas Brawijaya", url: "https://prasetya.ub.ac.id/feed/" },
+  { name: "Artikel UII", institution: "Universitas Islam Indonesia", url: "https://www.uii.ac.id/feed/" },
+  { name: "Artikel Telkom University", institution: "Telkom University", url: "https://telkomuniversity.ac.id/feed/" },
+];
+
+function parseOjsHtml(
+  html: string,
+  portalName: string,
+  institution: string,
   query: string,
   expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  rows = 45
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "Crossref";
-  const offset = Math.max(0, (page - 1) * rows);
-  const cutoffIso = getRollingSevenYearCutoffIso();
-  const qs = new URLSearchParams({
-    query,
-    rows: String(Math.min(rows, 100)),
-    offset: String(offset),
-    mailto: "indodata.search@gmail.com",
-    filter:
-      category === "JURNAL"
-        ? `type:journal-article,from-pub-date:${cutoffIso}`
-        : `from-pub-date:${cutoffIso}`,
-  });
+  category: "ARTIKEL" | "JURNAL"
+): { results: SearchResultItem[]; parsedCount: number } {
+  const results: SearchResultItem[] = [];
+  const seenUrls = new Set<string>();
+  let parsedCount = 0;
 
-  try {
-    const body = await fetchAdaptiveText(`https://api.crossref.org/works?${qs.toString()}`, {
-      connectTimeoutMs: 4500,
-      readTimeoutMs: 9000,
-      maxRetries: 1,
+  // Match OJS 3 obj_article_summary blocks
+  const ojs3Blocks = html.split(/<div[^>]*class="[^"]*obj_article_summary[^"]*"[^>]*>/i).slice(1);
+  for (let i = 0; i < ojs3Blocks.length; i++) {
+    const chunk = ojs3Blocks[i].slice(0, 2600);
+    const linkMatch = chunk.match(/<a[^>]+href="(https?:\/\/[^"]*article\/view\/\d+[^"]*)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const href = safeExternalUrl(linkMatch[1]);
+    const title = cleanText(linkMatch[2]);
+    if (!title || !href || seenUrls.has(href)) continue;
+    seenUrls.add(href);
+    parsedCount++;
+
+    const authMatch = chunk.match(/<div[^>]*class="[^"]*authors[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const authors = cleanText(authMatch?.[1] ?? "");
+    const pubMatch = chunk.match(/<div[^>]*class="[^"]*published[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
+    const pubDate = extractOjsDate(cleanText(pubMatch?.[1] ?? "") || cleanText(chunk));
+    const subMatch = chunk.match(/<span[^>]*class="[^"]*subtitle[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+    const venue = cleanText(subMatch?.[1] ?? "") || portalName;
+
+    const { score, matchedTerms } = computeRelevance(
+      title,
+      "",
+      `${authors} ${venue} ${institution} ${href}`,
+      query,
+      expandedTerms
+    );
+    if (score <= 0) continue;
+
+    results.push({
+      id: makeId("ojs3", href, i),
+      title,
+      summary: `Publikasi ilmiah dari ${institution} (${venue}).`,
+      authors,
+      venue,
+      publishedDate: pubDate,
+      year: extractYear(pubDate),
+      category,
+      url: href,
+      doi: null,
+      publisher: institution,
+      language: "ID",
+      sourceName: portalName,
+      relevanceScore: score,
+      matchedTerms,
+      countryCode: "ID",
     });
-    const data = JSON.parse(body) as { message?: { items?: Array<Record<string, unknown>> } };
-    const items = data.message?.items ?? [];
-    const results: SearchResultItem[] = [];
-    items.forEach((raw, idx) => {
-      const titles = Array.isArray(raw.title) ? raw.title : [];
-      const title = cleanText(titles[0]);
-      if (!title) return;
-      const summary = cleanText(raw.abstract);
-      const authorArr = Array.isArray(raw.author) ? (raw.author as Array<{ given?: string; family?: string }>) : [];
-      const authors = authorArr
-        .slice(0, 8)
-        .map((a) => [a.given, a.family].filter(Boolean).join(" ").trim())
-        .filter(Boolean)
-        .join(", ");
-      const container = Array.isArray(raw["container-title"]) ? raw["container-title"] : [];
-      const venue = cleanText(container[0]);
-      const doi = typeof raw.DOI === "string" ? raw.DOI : null;
-      const url = safeExternalUrl(raw.URL) || (doi ? `https://doi.org/${doi}` : "");
-      if (!url) return;
+  }
 
-      let pubDate = "";
-      for (const key of ["published-print", "published-online", "issued", "created"]) {
-        const dp = (raw[key] as { "date-parts"?: number[][] } | undefined)?.["date-parts"]?.[0];
-        if (Array.isArray(dp) && dp.length > 0) {
-          pubDate = dp.slice(0, 3).map((n) => String(n).padStart(2, "0")).join("-");
-          break;
+  // Fallback for OJS Bootstrap / OJS 2 tables (UNDIP, UNS, UII)
+  if (ojs3Blocks.length === 0) {
+    // OJS Bootstrap cards (.article_name)
+    const bsRegex =
+      /<a[^>]+href="(https?:\/\/[^"]*article\/view\/\d+)"[^>]*class="[^"]*article_name[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+    let bsM: RegExpExecArray | null;
+    while ((bsM = bsRegex.exec(html)) !== null) {
+      const href = safeExternalUrl(bsM[1]);
+      const title = cleanText(bsM[2]);
+      if (!title || !href || seenUrls.has(href)) continue;
+      seenUrls.add(href);
+      parsedCount++;
+      const surrounding = cleanText(html.slice(Math.max(0, bsM.index - 100), bsM.index + 900));
+      const pubDate = extractOjsDate(surrounding);
+      const { score, matchedTerms } = computeRelevance(title, "", `${institution} ${href}`, query, expandedTerms);
+      if (score <= 0) continue;
+      results.push({
+        id: makeId("ojsbs", href, results.length),
+        title,
+        summary: `Publikasi ilmiah dari ${institution}.`,
+        authors: "",
+        venue: portalName,
+        publishedDate: pubDate,
+        year: extractYear(pubDate),
+        category,
+        url: href,
+        doi: null,
+        publisher: institution,
+        language: "ID",
+        sourceName: portalName,
+        relevanceScore: score,
+        matchedTerms,
+        countryCode: "ID",
+      });
+    }
+
+    // OJS 2 table layout (UNDIP, UNS)
+    const trChunks = html.split(/<tr[^>]*>/i);
+    for (let i = 0; i < trChunks.length; i++) {
+      const row = trChunks[i];
+      const artM = row.match(/href="(https?:\/\/[^"]*article\/view\/\d+)/i);
+      if (!artM) continue;
+      const href = safeExternalUrl(artM[1]);
+      if (!href || seenUrls.has(href)) continue;
+
+      const nextRow = trChunks[i + 1] ?? "";
+      const journalM = row.match(/<a[^>]+href="https?:\/\/[^"]*\/index\.php\/[^"\/]+"[^>]*>([\s\S]*?)<\/a>/i);
+      const venue = cleanText(journalM?.[1] ?? "") || portalName;
+      const pubDate = extractOjsDate(cleanText(row));
+
+      let title = "";
+      let authors = "";
+      const tdNextM = nextRow.match(/<td[^>]*>([\s\S]*?)(?:<p[^>]*>([\s\S]*?)<\/p>)?<\/td>/i);
+      if (tdNextM && !/article\/view/i.test(nextRow)) {
+        title = cleanText(tdNextM[1]);
+        authors = cleanText(tdNextM[2] ?? "");
+      }
+      if (!title || title.length < 8) {
+        const tdsSame = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => cleanText(m[1]));
+        if (tdsSame.length >= 3 && tdsSame[2].length > 10) {
+          title = tdsSame[2];
+          authors = cleanText(nextRow);
         }
       }
-      const publisher = cleanText(raw.publisher);
-      const language = cleanText(raw.language).toUpperCase();
+      if (!title || title.length < 8) continue;
+      seenUrls.add(href);
+      parsedCount++;
+
       const { score, matchedTerms } = computeRelevance(
         title,
-        summary,
-        `${authors} ${venue} ${publisher}`,
+        "",
+        `${authors} ${venue} ${institution} ${href}`,
         query,
         expandedTerms
       );
-      if (score <= 0) return;
+      if (score <= 0) continue;
+
       results.push({
-        id: makeId("cr", url, idx),
+        id: makeId("ojs2", href, i),
         title,
-        summary,
+        summary: `Publikasi ilmiah dari ${institution} (${venue}).`,
         authors,
         venue,
         publishedDate: pubDate,
         year: extractYear(pubDate),
         category,
-        url,
-        doi,
-        publisher,
-        language,
-        sourceName,
+        url: href,
+        doi: null,
+        publisher: institution,
+        language: "ID",
+        sourceName: portalName,
         relevanceScore: score,
         matchedTerms,
+        countryCode: "ID",
       });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: items.length,
-        parsedItemsCount: items.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Offset ${offset}, rows ${rows}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
+    }
   }
+
+  return { results, parsedCount };
 }
 
-export async function searchDoaj(
+export async function searchIndonesianOjsPortals(
+  query: string,
+  expandedTerms: string[],
+  category: "ARTIKEL" | "JURNAL",
+  page: number
+): Promise<{ results: SearchResultItem[]; statuses: SourceExecutionStatus[] }> {
+  const rankedPortals = sourceMonitor.rankSources(INDONESIAN_OJS_PORTALS, (p) => p.name);
+  const jobs = rankedPortals.map(async (portal) => {
+    const t0 = Date.now();
+    try {
+      const url = `${portal.url}?query=${encodeURIComponent(query)}&searchPage=${page}`;
+      const html = await fetchAdaptiveText(url, {
+        connectTimeoutMs: 3500,
+        readTimeoutMs: 6000,
+        maxRetries: 1,
+        sourceKey: portal.name,
+      });
+      const { results, parsedCount } = parseOjsHtml(
+        html,
+        portal.name,
+        portal.institution,
+        query,
+        expandedTerms,
+        category
+      );
+      return {
+        results,
+        status: {
+          sourceName: portal.name,
+          category,
+          status: (results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN") as SourceStatusCode,
+          rssStage: "API" as const,
+          count: results.length,
+          rawItemsReceived: parsedCount,
+          parsedItemsCount: parsedCount,
+          relevantCount: results.length,
+          duplicateCount: 0,
+          errorMessage: "",
+          supportsPagination: true,
+          paginationNote: `searchPage ${page}`,
+          elapsedMs: Date.now() - t0,
+        },
+      };
+    } catch (err) {
+      return { results: [], status: makeErrorStatus(portal.name, category, err, Date.now() - t0, true) };
+    }
+  });
+  const settled = await Promise.all(jobs);
+  return {
+    results: settled.flatMap((s) => s.results),
+    statuses: settled.map((s) => s.status),
+  };
+}
+
+export async function searchIndonesianJournalDirectoryIdOnly(
   query: string,
   expandedTerms: string[],
   category: "ARTIKEL" | "JURNAL",
   page: number,
-  pageSize = 45
+  pageSize = 35
 ): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
   const t0 = Date.now();
-  const sourceName = "DOAJ";
-  const url = `https://doaj.org/api/search/articles/${encodeURIComponent(query)}?page=${page}&pageSize=${Math.min(pageSize, 100)}`;
+  const sourceName = "Jurnal Nasional Indonesia";
+  const countryQuery = `(${query}) AND bibjson.journal.country:ID`;
+  const url = `https://doaj.org/api/search/articles/${encodeURIComponent(countryQuery)}?page=${page}&pageSize=${Math.min(pageSize, 100)}`;
 
   try {
-    const body = await fetchAdaptiveText(url, { connectTimeoutMs: 4000, readTimeoutMs: 7500, maxRetries: 1 });
+    const body = await fetchAdaptiveText(url, {
+      connectTimeoutMs: 4000,
+      readTimeoutMs: 7500,
+      maxRetries: 1,
+      sourceKey: sourceName,
+    });
     const data = JSON.parse(body) as { results?: Array<{ bibjson?: Record<string, unknown> }> };
     const items = data.results ?? [];
     const results: SearchResultItem[] = [];
+
     items.forEach((raw, idx) => {
       const bib = raw.bibjson ?? {};
+      const journal = (bib.journal as { title?: string; publisher?: string; country?: string; language?: string[] } | undefined) ?? {};
+      if (String(journal.country ?? "").toUpperCase().trim() !== "ID") return;
+
       const title = cleanText(bib.title);
-      if (!title) return;
+      const venue = cleanText(journal.title);
+      const publisher = cleanText(journal.publisher);
+      if (!title || !venue || !publisher) return;
+
       const summary = cleanText(bib.abstract);
       const authorArr = Array.isArray(bib.author) ? (bib.author as Array<{ name?: string }>) : [];
       const authors = authorArr.slice(0, 8).map((a) => cleanText(a.name)).filter(Boolean).join(", ");
-      const journal = (bib.journal as { title?: string; publisher?: string; language?: string[] } | undefined) ?? {};
-      const venue = cleanText(journal.title);
-      const publisher = cleanText(journal.publisher);
       const langs = Array.isArray(journal.language) ? journal.language.slice(0, 2).join(", ") : "";
       const idents = Array.isArray(bib.identifier) ? (bib.identifier as Array<{ type?: string; id?: string }>) : [];
       const doi = idents.find((x) => x.type === "doi" && x.id)?.id ?? null;
+
       const links = Array.isArray(bib.link) ? (bib.link as Array<{ url?: string }>) : [];
-      const linkUrl = safeExternalUrl(links.find((l) => l.url)?.url) || (doi ? `https://doi.org/${doi}` : "");
+      let linkUrl = "";
+      for (const l of links) {
+        const cand = safeExternalUrl(l.url);
+        if (!cand) continue;
+        if (cand.includes("doaj.org") || cand.includes("doi.org")) continue;
+        linkUrl = cand;
+        break;
+      }
       if (!linkUrl) return;
+
       const y = bib.year ? String(bib.year) : "";
       const m = bib.month ? String(bib.month).padStart(2, "0") : "";
       const pubDate = y && m ? `${y}-${m}` : y;
@@ -250,8 +445,9 @@ export async function searchDoaj(
         expandedTerms
       );
       if (score <= 0) return;
-      results.push({
-        id: makeId("doaj", linkUrl, idx),
+
+      const candItem: SearchResultItem = {
+        id: makeId("idj", linkUrl, idx),
         title,
         summary,
         authors,
@@ -262,306 +458,15 @@ export async function searchDoaj(
         url: linkUrl,
         doi,
         publisher,
-        language: langs.toUpperCase(),
-        sourceName,
+        language: langs.toUpperCase() || "ID",
+        sourceName: `${venue} (${publisher})`,
         relevanceScore: score,
         matchedTerms,
-      });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: items.length,
-        parsedItemsCount: items.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Page ${page}, pageSize ${pageSize}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
-}
-
-export async function searchEuropePmc(
-  query: string,
-  expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  pageSize = 35
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "Europe PMC";
-  // Use resultType=lite to prevent EBI 503/timeouts on heavy full-XML payloads
-  const qs = new URLSearchParams({
-    query,
-    format: "json",
-    resultType: "lite",
-    page: String(page),
-    pageSize: String(Math.min(pageSize, 50)),
-  });
-
-  try {
-    const body = await fetchAdaptiveText(
-      `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${qs.toString()}`,
-      { connectTimeoutMs: 4000, readTimeoutMs: 7000, maxRetries: 1 }
-    );
-    const data = JSON.parse(body) as { resultList?: { result?: Array<Record<string, unknown>> } };
-    const items = data.resultList?.result ?? [];
-    const results: SearchResultItem[] = [];
-    items.forEach((raw, idx) => {
-      const title = cleanText(raw.title);
-      if (!title) return;
-      const summary = cleanText(raw.abstractText);
-      const authors = cleanText(raw.authorString);
-      const venue = cleanText(raw.journalTitle) || "Europe PMC";
-      const doi = typeof raw.doi === "string" ? raw.doi : null;
-      const pmcid = typeof raw.pmcid === "string" ? raw.pmcid : "";
-      const pmid = typeof raw.pmid === "string" ? raw.pmid : "";
-      const url = doi
-        ? `https://doi.org/${doi}`
-        : pmcid
-        ? `https://europepmc.org/article/PMC/${pmcid}`
-        : pmid
-        ? `https://europepmc.org/article/MED/${pmid}`
-        : "";
-      if (!url) return;
-      const pubDate = cleanText(raw.firstPublicationDate || raw.pubYear);
-      const language = cleanText(raw.language || "EN").toUpperCase();
-      const { score, matchedTerms } = computeRelevance(title, summary, `${authors} ${venue}`, query, expandedTerms);
-      if (score <= 0) return;
-      results.push({
-        id: makeId("epmc", url, idx),
-        title,
-        summary,
-        authors,
-        venue,
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi,
-        publisher: "Europe PMC",
-        language,
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
-      });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: items.length,
-        parsedItemsCount: items.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Page ${page}, pageSize ${pageSize} (lite)`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
-}
-
-export async function searchOpenAire(
-  query: string,
-  expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  size = 25
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "OpenAIRE";
-  const qs = new URLSearchParams({
-    keywords: query,
-    format: "json",
-    page: String(page),
-    size: String(Math.min(size, 50)),
-  });
-
-  try {
-    const body = await fetchAdaptiveText(`https://api.openaire.eu/search/publications?${qs.toString()}`, {
-      connectTimeoutMs: 4000,
-      readTimeoutMs: 7500,
-      maxRetries: 1,
-    });
-    const data = JSON.parse(body) as {
-      response?: { results?: { result?: Array<Record<string, unknown>> } };
-    };
-    const rawList = data.response?.results?.result;
-    const items = Array.isArray(rawList) ? rawList : rawList ? [rawList] : [];
-    const results: SearchResultItem[] = [];
-    items.forEach((entry, idx) => {
-      const entity = ((entry.metadata as Record<string, unknown> | undefined)?.["oaf:entity"] as Record<string, unknown> | undefined) ?? {};
-      const resObj = (entity["oaf:result"] as Record<string, unknown> | undefined) ?? {};
-      const titleRaw = Array.isArray(resObj.title) ? resObj.title[0] : resObj.title;
-      const title = cleanText((titleRaw as { $?: string } | undefined)?.$ ?? titleRaw);
-      if (!title) return;
-      const descRaw = Array.isArray(resObj.description) ? resObj.description[0] : resObj.description;
-      const summary = cleanText((descRaw as { $?: string } | undefined)?.$ ?? descRaw);
-      const creatorsRaw = Array.isArray(resObj.creator) ? resObj.creator : resObj.creator ? [resObj.creator] : [];
-      const authors = creatorsRaw
-        .slice(0, 6)
-        .map((c: unknown) => cleanText((c as { $?: string } | undefined)?.$ ?? c))
-        .filter(Boolean)
-        .join(", ");
-      const pubDate = cleanText((resObj.dateofacceptance as { $?: string } | undefined)?.$ ?? resObj.dateofacceptance);
-      const publisher = cleanText((resObj.publisher as { $?: string } | undefined)?.$ ?? resObj.publisher) || "OpenAIRE";
-      const pidRaw = Array.isArray(resObj.pid) ? resObj.pid : resObj.pid ? [resObj.pid] : [];
-      const doiObj = pidRaw.find((p: unknown) => (p as { "@classid"?: string })?.["@classid"] === "doi") as { $?: string } | undefined;
-      const doi = doiObj?.$ ? cleanText(doiObj.$) : null;
-      const instRaw = Array.isArray(resObj.children) ? resObj.children[0] : resObj.children;
-      const webRef = ((instRaw as Record<string, unknown> | undefined)?.instance as Record<string, unknown> | undefined)?.webresource;
-      const firstWeb = Array.isArray(webRef) ? webRef[0] : webRef;
-      const url = safeExternalUrl((firstWeb as { url?: { $?: string } } | undefined)?.url?.$) || (doi ? `https://doi.org/${doi}` : "");
-      if (!url) return;
-      const { score, matchedTerms } = computeRelevance(title, summary, `${authors} ${publisher}`, query, expandedTerms);
-      if (score <= 0) return;
-      results.push({
-        id: makeId("oaire", url, idx),
-        title,
-        summary,
-        authors,
-        venue: publisher,
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi,
-        publisher,
-        language: "EN",
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
-      });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: items.length,
-        parsedItemsCount: items.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Page ${page}, size ${size}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
-}
-
-export async function searchOpenAlex(
-  query: string,
-  expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  perPage = 35,
-  indonesianOnly = false
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = indonesianOnly ? "OpenAlex (ID Journals)" : "OpenAlex";
-  const qs = new URLSearchParams({
-    search: query,
-    page: String(page),
-    "per-page": String(Math.min(perPage, 100)),
-    mailto: "indodata.search@gmail.com",
-  });
-  if (indonesianOnly) {
-    qs.set("filter", "primary_location.source.country_code:ID");
-  }
-
-  try {
-    const body = await fetchAdaptiveText(`https://api.openalex.org/works?${qs.toString()}`, {
-      connectTimeoutMs: 3500,
-      readTimeoutMs: 6500,
-      maxRetries: 1,
-    });
-    const data = JSON.parse(body) as { results?: Array<Record<string, unknown>> };
-    const items = data.results ?? [];
-    const results: SearchResultItem[] = [];
-    items.forEach((raw, idx) => {
-      const title = cleanText(raw.title);
-      if (!title) return;
-      const inv = raw.abstract_inverted_index as Record<string, number[]> | undefined;
-      let summary = "";
-      if (inv && typeof inv === "object") {
-        const words: Array<[number, string]> = [];
-        for (const [w, positions] of Object.entries(inv)) {
-          if (Array.isArray(positions)) {
-            for (const p of positions) words.push([p, w]);
-          }
-        }
-        words.sort((a, b) => a[0] - b[0]);
-        summary = words.map((x) => x[1]).join(" ");
+        countryCode: "ID",
+      };
+      if (validateIndonesianSource(candItem).accepted) {
+        results.push(candItem);
       }
-      const authorships = Array.isArray(raw.authorships)
-        ? (raw.authorships as Array<{ author?: { display_name?: string } }>)
-        : [];
-      const authors = authorships.slice(0, 8).map((a) => cleanText(a.author?.display_name)).filter(Boolean).join(", ");
-      const prim =
-        (raw.primary_location as
-          | { landing_page_url?: string; source?: { display_name?: string; host_organization_name?: string } }
-          | undefined) ?? {};
-      const venue = cleanText(prim.source?.display_name);
-      const publisher = cleanText(prim.source?.host_organization_name);
-      const doiRaw = typeof raw.doi === "string" ? raw.doi : "";
-      const doi = doiRaw ? doiRaw.replace(/^https?:\/\/doi\.org\//, "") : null;
-      const url = safeExternalUrl(prim.landing_page_url) || safeExternalUrl(doiRaw) || safeExternalUrl(raw.id);
-      if (!url) return;
-      const pubDate = cleanText(raw.publication_date || raw.publication_year);
-      const language = cleanText(raw.language).toUpperCase();
-      const { score, matchedTerms } = computeRelevance(
-        title,
-        summary,
-        `${authors} ${venue} ${publisher}`,
-        query,
-        expandedTerms
-      );
-      if (score <= 0) return;
-      results.push({
-        id: makeId("oa", url, idx),
-        title,
-        summary,
-        authors,
-        venue,
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi,
-        publisher,
-        language,
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
-      });
     });
 
     return {
@@ -578,7 +483,7 @@ export async function searchOpenAlex(
         duplicateCount: 0,
         errorMessage: "",
         supportsPagination: true,
-        paginationNote: `Page ${page}, per-page ${perPage}`,
+        paginationNote: `Batch ${page} (Jurnal ID)`,
         elapsedMs: Date.now() - t0,
       },
     };
@@ -587,377 +492,186 @@ export async function searchOpenAlex(
   }
 }
 
-export async function searchSemanticScholar(
+export async function searchIndonesianInstitutionArticles(
   query: string,
-  expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  limit = 30
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "Semantic Scholar";
-  const offset = Math.max(0, (page - 1) * limit);
-  const qs = new URLSearchParams({
-    query,
-    offset: String(offset),
-    limit: String(Math.min(limit, 50)),
-    fields: "title,abstract,authors,venue,year,publicationDate,externalIds,url,journal",
-  });
-
-  try {
-    const body = await fetchAdaptiveText(
-      `https://api.semanticscholar.org/graph/v1/paper/search?${qs.toString()}`,
-      { connectTimeoutMs: 3500, readTimeoutMs: 6500, maxRetries: 0 }
-    );
-    const data = JSON.parse(body) as { data?: Array<Record<string, unknown>> };
-    const items = data.data ?? [];
-    const results: SearchResultItem[] = [];
-    items.forEach((raw, idx) => {
-      const title = cleanText(raw.title);
-      if (!title) return;
-      const summary = cleanText(raw.abstract);
-      const authorArr = Array.isArray(raw.authors) ? (raw.authors as Array<{ name?: string }>) : [];
-      const authors = authorArr.slice(0, 8).map((a) => cleanText(a.name)).filter(Boolean).join(", ");
-      const journal = raw.journal as { name?: string } | undefined;
-      const venue = cleanText(raw.venue || journal?.name);
-      const extIds = (raw.externalIds as { DOI?: string } | undefined) ?? {};
-      const doi = extIds.DOI ?? null;
-      const url = safeExternalUrl(raw.url) || (doi ? `https://doi.org/${doi}` : "");
-      if (!url) return;
-      const pubDate = cleanText(raw.publicationDate || raw.year);
-      const { score, matchedTerms } = computeRelevance(title, summary, `${authors} ${venue}`, query, expandedTerms);
-      if (score <= 0) return;
-      results.push({
-        id: makeId("s2", url, idx),
-        title,
-        summary,
-        authors,
-        venue,
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi,
-        publisher: "",
-        language: "EN",
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
+  expandedTerms: string[]
+): Promise<{ results: SearchResultItem[]; statuses: SourceExecutionStatus[] }> {
+  const rankedFeeds = sourceMonitor.rankSources(INDONESIAN_INSTITUTION_FEEDS, (f) => f.name);
+  const jobs = rankedFeeds.map(async (feed) => {
+    const t0 = Date.now();
+    try {
+      const xml = await fetchAdaptiveText(feed.url, {
+        connectTimeoutMs: 3500,
+        readTimeoutMs: 6000,
+        maxRetries: 1,
+        sourceKey: feed.name,
+        cacheTtlSec: 90,
       });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: items.length,
-        parsedItemsCount: items.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Offset ${offset}, limit ${limit}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
-}
-
-export async function searchArxiv(
-  query: string,
-  expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  maxResults = 25
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "arXiv";
-  const start = Math.max(0, (page - 1) * maxResults);
-  const qs = new URLSearchParams({
-    search_query: `all:${query}`,
-    start: String(start),
-    max_results: String(Math.min(maxResults, 40)),
-  });
-
-  try {
-    const xml = await fetchAdaptiveText(`https://export.arxiv.org/api/query?${qs.toString()}`, {
-      connectTimeoutMs: 4000,
-      readTimeoutMs: 7500,
-      maxRetries: 1,
-    });
-    const parsed = xmlParser.parse(xml) as { feed?: { entry?: unknown } };
-    const rawEntries = parsed.feed?.entry;
-    const entries = Array.isArray(rawEntries) ? rawEntries : rawEntries ? [rawEntries] : [];
-    const results: SearchResultItem[] = [];
-    entries.forEach((e: Record<string, unknown>, idx: number) => {
-      const title = cleanText(e.title);
-      const url = safeExternalUrl(cleanText(e.id));
-      if (!title || !url) return;
-      const summary = cleanText(e.summary);
-      const rawAuthors = Array.isArray(e.author) ? e.author : e.author ? [e.author] : [];
-      const authors = rawAuthors
-        .slice(0, 8)
-        .map((a: Record<string, unknown>) => cleanText(a.name))
-        .filter(Boolean)
-        .join(", ");
-      const pubDate = cleanText(e.published).slice(0, 10);
-      const { score, matchedTerms } = computeRelevance(title, summary, authors, query, expandedTerms);
-      if (score <= 0) return;
-      results.push({
-        id: makeId("arxiv", url, idx),
-        title,
-        summary,
-        authors,
-        venue: "arXiv Preprint",
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi: null,
-        publisher: "Cornell University / arXiv",
-        language: "EN",
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
+      const parsed = xmlParser.parse(xml.trim()) as {
+        rss?: { channel?: { item?: unknown } };
+        feed?: { entry?: unknown };
+      };
+      const rawItems = parsed.rss?.channel?.item ?? parsed.feed?.entry ?? [];
+      const arr = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
+      const results: SearchResultItem[] = [];
+      arr.forEach((rawObj, idx) => {
+        const raw = rawObj as Record<string, unknown>;
+        const title = cleanText(raw.title);
+        const url = safeExternalUrl(typeof raw.link === "string" ? raw.link : "");
+        if (!title || !url) return;
+        const summary = cleanText(raw.description || raw.summary || raw["content:encoded"]);
+        const authors = cleanText(raw.author || raw["dc:creator"]);
+        const pubDate = cleanText(raw.pubDate || raw.published || raw.updated).slice(0, 25);
+        const { score, matchedTerms } = computeRelevance(
+          title,
+          summary,
+          `${feed.institution} ${authors} ${url}`,
+          query,
+          expandedTerms
+        );
+        if (score < 5) return;
+        results.push({
+          id: makeId("inst", url, idx),
+          title,
+          summary,
+          authors,
+          venue: feed.institution,
+          publishedDate: pubDate,
+          year: extractYear(pubDate),
+          category: "ARTIKEL",
+          url,
+          doi: null,
+          publisher: feed.institution,
+          language: "ID",
+          sourceName: feed.name,
+          relevanceScore: score,
+          matchedTerms,
+          countryCode: "ID",
+        });
       });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: entries.length,
-        parsedItemsCount: entries.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Start ${start}, max_results ${maxResults}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
-}
-
-export async function searchPubMed(
-  query: string,
-  expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  retmax = 25
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "PubMed";
-  const retstart = Math.max(0, (page - 1) * retmax);
-
-  try {
-    const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(query)}&retstart=${retstart}&retmax=${Math.min(retmax, 50)}&retmode=json`;
-    const searchBody = await fetchAdaptiveText(searchUrl, { connectTimeoutMs: 3500, readTimeoutMs: 6500, maxRetries: 1 });
-    const searchJson = JSON.parse(searchBody) as { esearchresult?: { idlist?: string[] } };
-    const ids = searchJson.esearchresult?.idlist ?? [];
-    if (ids.length === 0) {
       return {
-        results: [],
+        results,
         status: {
-          sourceName,
-          category,
-          status: "TIDAK ADA HASIL RELEVAN",
-          rssStage: "API",
-          count: 0,
-          rawItemsReceived: 0,
-          parsedItemsCount: 0,
-          relevantCount: 0,
+          sourceName: feed.name,
+          category: "ARTIKEL" as const,
+          status: (results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN") as SourceStatusCode,
+          rssStage: "API" as const,
+          count: results.length,
+          rawItemsReceived: arr.length,
+          parsedItemsCount: arr.length,
+          relevantCount: results.length,
           duplicateCount: 0,
           errorMessage: "",
-          supportsPagination: true,
-          paginationNote: `retstart ${retstart}`,
+          supportsPagination: false,
+          paginationNote: "RSS institusi Indonesia",
           elapsedMs: Date.now() - t0,
         },
       };
+    } catch (err) {
+      return { results: [], status: makeErrorStatus(feed.name, "ARTIKEL", err, Date.now() - t0, false) };
     }
-
-    const sumUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=pubmed&id=${ids.join(",")}&retmode=json`;
-    const sumBody = await fetchAdaptiveText(sumUrl, { connectTimeoutMs: 3500, readTimeoutMs: 6500, maxRetries: 1 });
-    const sumJson = JSON.parse(sumBody) as { result?: Record<string, Record<string, unknown>> };
-    const recMap = sumJson.result ?? {};
-    const results: SearchResultItem[] = [];
-    ids.forEach((pmid, idx) => {
-      const rec = recMap[pmid];
-      if (!rec || typeof rec !== "object") return;
-      const title = cleanText(rec.title);
-      if (!title) return;
-      const authorArr = Array.isArray(rec.authors) ? (rec.authors as Array<{ name?: string }>) : [];
-      const authors = authorArr.slice(0, 8).map((a) => cleanText(a.name)).filter(Boolean).join(", ");
-      const venue = cleanText(rec.fulljournalname || rec.source) || "PubMed";
-      const pubDate = cleanText(rec.pubdate);
-      const articleIds = Array.isArray(rec.articleids) ? (rec.articleids as Array<{ idtype?: string; value?: string }>) : [];
-      const doi = articleIds.find((x) => x.idtype === "doi")?.value ?? null;
-      const url = `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`;
-      const { score, matchedTerms } = computeRelevance(title, "", `${authors} ${venue}`, query, expandedTerms);
-      if (score <= 0) return;
-      results.push({
-        id: makeId("pm", url, idx),
-        title,
-        summary: "",
-        authors,
-        venue,
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi,
-        publisher: "National Library of Medicine",
-        language: "EN",
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
-      });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: ids.length,
-        parsedItemsCount: ids.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `retstart ${retstart}, retmax ${retmax}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
+  });
+  const settled = await Promise.all(jobs);
+  return {
+    results: settled.flatMap((s) => s.results),
+    statuses: settled.map((s) => s.status),
+  };
 }
 
-export async function searchZenodo(
+export async function searchIndonesianInstitutionWebArticles(
   query: string,
   expandedTerms: string[],
-  category: "ARTIKEL" | "JURNAL",
-  page: number,
-  size = 25
-): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
-  const t0 = Date.now();
-  const sourceName = "Zenodo";
-  const qs = new URLSearchParams({ q: query, page: String(page), size: String(Math.min(size, 50)) });
-
-  try {
-    const body = await fetchAdaptiveText(`https://zenodo.org/api/records?${qs.toString()}`, {
-      connectTimeoutMs: 3500,
-      readTimeoutMs: 6500,
-      maxRetries: 1,
-    });
-    const data = JSON.parse(body) as {
-      hits?: { hits?: Array<{ metadata?: Record<string, unknown>; links?: { html?: string }; doi?: string }> };
-    };
-    const hits = data.hits?.hits ?? [];
-    const results: SearchResultItem[] = [];
-    hits.forEach((raw, idx) => {
-      const meta = raw.metadata ?? {};
-      const title = cleanText(meta.title);
-      if (!title) return;
-      const summary = cleanText(meta.description);
-      const creators = Array.isArray(meta.creators) ? (meta.creators as Array<{ name?: string }>) : [];
-      const authors = creators.slice(0, 8).map((c) => cleanText(c.name)).filter(Boolean).join(", ");
-      const doi = typeof meta.doi === "string" ? meta.doi : typeof raw.doi === "string" ? raw.doi : null;
-      const url = safeExternalUrl(raw.links?.html) || (doi ? `https://doi.org/${doi}` : "");
-      if (!url) return;
-      const pubDate = cleanText(meta.publication_date);
-      const journalTitle = cleanText((meta.journal as { title?: string } | undefined)?.title) || "Zenodo Repository";
-      const { score, matchedTerms } = computeRelevance(title, summary, `${authors} ${journalTitle}`, query, expandedTerms);
-      if (score <= 0) return;
-      results.push({
-        id: makeId("zen", url, idx),
-        title,
-        summary,
-        authors,
-        venue: journalTitle,
-        publishedDate: pubDate,
-        year: extractYear(pubDate),
-        category,
-        url,
-        doi,
-        publisher: "CERN / Zenodo",
-        language: cleanText(meta.language || "EN").toUpperCase(),
-        sourceName,
-        relevanceScore: score,
-        matchedTerms,
-      });
-    });
-
-    return {
-      results,
-      status: {
-        sourceName,
-        category,
-        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
-        rssStage: "API",
-        count: results.length,
-        rawItemsReceived: hits.length,
-        parsedItemsCount: hits.length,
-        relevantCount: results.length,
-        duplicateCount: 0,
-        errorMessage: "",
-        supportsPagination: true,
-        paginationNote: `Page ${page}, size ${size}`,
-        elapsedMs: Date.now() - t0,
-      },
-    };
-  } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
-  }
-}
-
-export async function searchGaruda(
-  query: string,
   page: number
 ): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
   const t0 = Date.now();
-  const sourceName = "GARUDA";
+  const sourceName = "Portal Institusi & Universitas Indonesia";
+  const batches = buildQueryBatches(query, expandedTerms);
+  const term = batches[Math.min(Math.max(0, page - 1), Math.max(0, batches.length - 1))] ?? query;
+  const scopedQ = `${term} (site:ac.id OR site:brin.go.id OR site:kemdikbud.go.id OR site:kemkes.go.id OR site:bi.go.id OR site:bps.go.id OR site:upi.edu OR site:neliti.com)`;
+  const rssUrl = `https://news.google.com/rss/search?q=${encodeURIComponent(scopedQ)}&hl=id&gl=ID&ceid=ID:id`;
+
   try {
-    await fetchAdaptiveText(
-      `https://garuda.kemdikbud.go.id/documents?q=${encodeURIComponent(query)}&page=${page}`,
-      { connectTimeoutMs: 3000, readTimeoutMs: 4000, maxRetries: 0 }
-    );
+    const xml = await fetchAdaptiveText(rssUrl, {
+      connectTimeoutMs: 3500,
+      readTimeoutMs: 6000,
+      maxRetries: 1,
+      sourceKey: sourceName,
+    });
+    const parsed = xmlParser.parse(xml.trim()) as { rss?: { channel?: { item?: unknown } } };
+    const rawItems = parsed.rss?.channel?.item ?? [];
+    const items = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
+    const results: SearchResultItem[] = [];
+    const rejectedLog: RejectedSourceRecord[] = [];
+
+    items.forEach((rawObj, idx) => {
+      const raw = rawObj as Record<string, unknown>;
+      const title = cleanText(raw.title);
+      const url = safeExternalUrl(typeof raw.link === "string" ? raw.link : "");
+      if (!title || !url) return;
+      const summary = cleanText(raw.description || raw.summary);
+      const pubDate = cleanText(raw.pubDate || raw.published || raw.updated).slice(0, 25);
+      const sourceObj = raw.source as { "#text"?: string; "@_url"?: string } | string | undefined;
+      const mediaName = cleanText(typeof sourceObj === "string" ? sourceObj : sourceObj?.["#text"]);
+      const sourceHref = typeof sourceObj === "object" && sourceObj ? safeExternalUrl(sourceObj["@_url"]) : "";
+      if (!mediaName || !sourceHref) return;
+
+      const { score, matchedTerms } = computeRelevance(title, summary, `${mediaName} ${sourceHref}`, query, expandedTerms);
+      if (score < 4) return;
+
+      const cand: SearchResultItem = {
+        id: makeId("instweb", url, idx),
+        title,
+        summary,
+        authors: "",
+        venue: mediaName,
+        publishedDate: pubDate,
+        year: extractYear(pubDate),
+        category: "ARTIKEL",
+        url,
+        doi: null,
+        publisher: mediaName,
+        language: "ID",
+        sourceName: mediaName,
+        relevanceScore: score,
+        matchedTerms,
+        sourceUrl: sourceHref,
+        countryCode: "ID",
+      };
+      const verdict = validateIndonesianSource(cand);
+      if (verdict.accepted) {
+        results.push(cand);
+      } else {
+        rejectedLog.push({
+          sourceName: cand.sourceName,
+          publisher: cand.publisher,
+          url: cand.url,
+          domain: verdict.domain,
+          reason: verdict.reason,
+        });
+      }
+    });
+
     return {
-      results: [],
+      results,
       status: {
         sourceName,
-        category: "JURNAL",
-        status: "TIDAK ADA HASIL RELEVAN",
+        category: "ARTIKEL",
+        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
         rssStage: "API",
-        count: 0,
-        rawItemsReceived: 0,
-        parsedItemsCount: 0,
-        relevantCount: 0,
+        count: results.length,
+        rawItemsReceived: items.length,
+        parsedItemsCount: items.length,
+        relevantCount: results.length,
         duplicateCount: 0,
         errorMessage: "",
         supportsPagination: true,
-        paginationNote: `Page ${page}`,
+        paginationNote: `Batch institusi #${page}`,
         elapsedMs: Date.now() - t0,
+        rejectedSources: rejectedLog,
       },
     };
   } catch (err) {
-    return { results: [], status: makeErrorStatus(sourceName, "JURNAL", err, Date.now() - t0, true) };
+    return { results: [], status: makeErrorStatus(sourceName, "ARTIKEL", err, Date.now() - t0, true) };
   }
 }
 
@@ -966,25 +680,40 @@ export async function searchIndonesianUniversityOai(
   expandedTerms: string[]
 ): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
   const t0 = Date.now();
-  const sourceName = "Jurnal Universitas ID (OAI)";
-  const endpoints = [
-    { label: "UI ScholarHub", url: "https://scholarhub.ui.ac.id/do/oai/?verb=ListRecords&metadataPrefix=oai_dc" },
-    { label: "Jurnal UGM", url: "https://jurnal.ugm.ac.id/index/oai?verb=ListRecords&metadataPrefix=oai_dc" },
-  ];
+  const sourceName = "Repository & Jurnal Universitas Indonesia (OAI)";
+  const endpoints = sourceMonitor.rankSources(
+    [
+      { label: "UI ScholarHub", inst: "Universitas Indonesia", url: "https://scholarhub.ui.ac.id/do/oai/?verb=ListRecords&metadataPrefix=oai_dc" },
+      { label: "ITB Journals", inst: "Institut Teknologi Bandung", url: "https://journals.itb.ac.id/index.php/index/oai?verb=ListRecords&metadataPrefix=oai_dc" },
+      { label: "IPB Journal OAI", inst: "Institut Pertanian Bogor", url: "https://journal.ipb.ac.id/index.php/index/oai?verb=ListRecords&metadataPrefix=oai_dc" },
+      { label: "UNDIP E-Journal OAI", inst: "Universitas Diponegoro", url: "https://ejournal.undip.ac.id/index.php/index/oai?verb=ListRecords&metadataPrefix=oai_dc" },
+      { label: "UB Journal OAI", inst: "Universitas Brawijaya", url: "https://jurnal.ub.ac.id/index.php/index/oai?verb=ListRecords&metadataPrefix=oai_dc" },
+      { label: "BRIN E-Journal OAI", inst: "Badan Riset dan Inovasi Nasional", url: "https://ejournal.brin.go.id/index.php/index/oai?verb=ListRecords&metadataPrefix=oai_dc" },
+      {
+        label: "Telkom University OpenLibrary",
+        inst: "Telkom University",
+        url: "https://openlibrarypublications.telkomuniversity.ac.id/index.php/index/oai?verb=ListRecords&metadataPrefix=oai_dc",
+      },
+    ],
+    (item) => item.label
+  );
 
   const results: SearchResultItem[] = [];
   const errors: string[] = [];
   let rawTotal = 0;
   let parsedTotal = 0;
-  let hadTimeout = false;
 
   await Promise.all(
-    endpoints.map(async ({ label, url }) => {
+    endpoints.map(async ({ label, inst, url }) => {
       try {
-        const xml = await fetchAdaptiveText(url, { connectTimeoutMs: 3500, readTimeoutMs: 6000, maxRetries: 0 });
-        const parsed = xmlParser.parse(xml) as {
-          "OAI-PMH"?: { ListRecords?: { record?: unknown } };
-        };
+        const xml = await fetchAdaptiveText(url, {
+          connectTimeoutMs: 3500,
+          readTimeoutMs: 5500,
+          maxRetries: 0,
+          sourceKey: label,
+          cacheTtlSec: 120,
+        });
+        const parsed = xmlParser.parse(xml) as { "OAI-PMH"?: { ListRecords?: { record?: unknown } } };
         const rawRecs = parsed["OAI-PMH"]?.ListRecords?.record;
         const recs = Array.isArray(rawRecs) ? rawRecs : rawRecs ? [rawRecs] : [];
         rawTotal += recs.length;
@@ -1004,7 +733,7 @@ export async function searchIndonesianUniversityOai(
             .join(", ");
           const pubDate = cleanText(Array.isArray(meta["dc:date"]) ? meta["dc:date"][0] : meta["dc:date"]).slice(0, 10);
           const publisher =
-            cleanText(Array.isArray(meta["dc:publisher"]) ? meta["dc:publisher"][0] : meta["dc:publisher"]) || label;
+            cleanText(Array.isArray(meta["dc:publisher"]) ? meta["dc:publisher"][0] : meta["dc:publisher"]) || inst;
           const lang = cleanText(
             Array.isArray(meta["dc:language"]) ? meta["dc:language"][0] : meta["dc:language"] || "ID"
           ).toUpperCase();
@@ -1017,11 +746,11 @@ export async function searchIndonesianUniversityOai(
           const { score, matchedTerms } = computeRelevance(
             title,
             summary,
-            `${creators} ${publisher}`,
+            `${creators} ${publisher} ${inst}`,
             query,
             expandedTerms
           );
-          if (score < 10) return;
+          if (score < 8) return;
           results.push({
             id: makeId("idoai", linkUrl, idx),
             title,
@@ -1035,31 +764,24 @@ export async function searchIndonesianUniversityOai(
             doi,
             publisher,
             language: lang,
-            sourceName,
+            sourceName: label,
             relevanceScore: score,
             matchedTerms,
+            countryCode: "ID",
           });
         });
       } catch (err) {
-        if (err instanceof TimeoutError) hadTimeout = true;
         errors.push(`${label}: ${err instanceof Error ? err.message : String(err)}`);
       }
     })
   );
-
-  let status: SourceStatusCode;
-  if (results.length > 0) status = "BERHASIL";
-  else if (parsedTotal > 0) status = "TIDAK ADA HASIL RELEVAN";
-  else if (hadTimeout) status = "TIMEOUT";
-  else if (errors.length === endpoints.length) status = "CONNECTION ERROR";
-  else status = "TIDAK ADA HASIL RELEVAN";
 
   return {
     results,
     status: {
       sourceName,
       category: "JURNAL",
-      status,
+      status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
       rssStage: "API",
       count: results.length,
       rawItemsReceived: rawTotal,
@@ -1068,47 +790,257 @@ export async function searchIndonesianUniversityOai(
       duplicateCount: 0,
       errorMessage: errors.join("; "),
       supportsPagination: false,
-      paginationNote: "OAI-PMH batch terbaru (tanpa offset halaman)",
+      paginationNote: "OAI-PMH repositori & jurnal perguruan tinggi Indonesia",
       elapsedMs: Date.now() - t0,
     },
   };
 }
 
+export async function searchGaruda(
+  query: string,
+  expandedTerms: string[],
+  category: "ARTIKEL" | "JURNAL" = "JURNAL",
+  page = 1
+): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
+  const t0 = Date.now();
+  const sourceName = "GARUDA Kemdikbud";
+  try {
+    const html = await fetchAdaptiveText(
+      `https://garuda.kemdikbud.go.id/documents?q=${encodeURIComponent(query)}&page=${page}`,
+      { connectTimeoutMs: 3500, readTimeoutMs: 4500, maxRetries: 0, sourceKey: sourceName }
+    );
+    const blocks = html.split(/class="[^"]*(?:article-item|document-item)[^"]*"/i).slice(1, 31);
+    const results: SearchResultItem[] = [];
+    blocks.forEach((chunk, idx) => {
+      const aMatch = chunk.match(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+      if (!aMatch) return;
+      const rawHref = aMatch[1].trim();
+      const url = safeExternalUrl(rawHref.startsWith("/") ? `https://garuda.kemdikbud.go.id${rawHref}` : rawHref);
+      const title = cleanText(aMatch[2]);
+      if (!title || !url) return;
+      const summary = cleanText(chunk.slice(0, 1400));
+      const { score, matchedTerms } = computeRelevance(title, summary, "GARUDA Kemdikbud", query, expandedTerms);
+      if (score <= 0) return;
+      const pubDate = extractOjsDate(summary);
+      results.push({
+        id: makeId("garuda", url, idx),
+        title,
+        summary,
+        authors: "",
+        venue: "Portal GARUDA Kemdikbud",
+        publishedDate: pubDate,
+        year: extractYear(pubDate),
+        category,
+        url,
+        doi: null,
+        publisher: "GARUDA Kemdikbud",
+        language: "ID",
+        sourceName,
+        relevanceScore: score,
+        matchedTerms,
+        countryCode: "ID",
+      });
+    });
+    return {
+      results,
+      status: {
+        sourceName,
+        category,
+        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
+        rssStage: "API",
+        count: results.length,
+        rawItemsReceived: blocks.length,
+        parsedItemsCount: blocks.length,
+        relevantCount: results.length,
+        duplicateCount: 0,
+        errorMessage: "",
+        supportsPagination: true,
+        paginationNote: `Page ${page}`,
+        elapsedMs: Date.now() - t0,
+      },
+    };
+  } catch (err) {
+    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
+  }
+}
+
+export async function searchSinta(
+  query: string,
+  expandedTerms: string[],
+  category: "ARTIKEL" | "JURNAL" = "JURNAL",
+  page = 1
+): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
+  const t0 = Date.now();
+  const sourceName = "SINTA Kemdikbud";
+  try {
+    const html = await fetchAdaptiveText(
+      `https://sinta.kemdikbud.go.id/journals?q=${encodeURIComponent(query)}&page=${page}`,
+      {
+        connectTimeoutMs: 3500,
+        readTimeoutMs: 4500,
+        maxRetries: 0,
+        sourceKey: sourceName,
+        userAgent: "Mozilla/5.0 (compatible; IndoDataLiveSearch/1.0)",
+      }
+    );
+    const blocks = html.split(/class="[^"]*(?:list-item|journal-item)[^"]*"/i).slice(1, 31);
+    const results: SearchResultItem[] = [];
+    blocks.forEach((chunk, idx) => {
+      const aMatch = chunk.match(/<a[^>]+href="([^"]*\/journals\/profile\/[^"]*)"[^>]*>([\s\S]*?)<\/a>/i);
+      if (!aMatch) return;
+      const rawHref = aMatch[1].trim();
+      const url = safeExternalUrl(rawHref.startsWith("/") ? `https://sinta.kemdikbud.go.id${rawHref}` : rawHref);
+      const title = cleanText(aMatch[2]);
+      if (!title || !url) return;
+      const summary = cleanText(chunk.slice(0, 1200));
+      const { score, matchedTerms } = computeRelevance(title, summary, "SINTA Kemdikbud", query, expandedTerms);
+      if (score <= 0) return;
+      const pubDate = extractOjsDate(summary);
+      results.push({
+        id: makeId("sinta", url, idx),
+        title,
+        summary: "Jurnal terakreditasi SINTA Kemdikbud.",
+        authors: "",
+        venue: title,
+        publishedDate: pubDate,
+        year: extractYear(pubDate),
+        category,
+        url,
+        doi: null,
+        publisher: "SINTA Kemdikbud",
+        language: "ID",
+        sourceName,
+        relevanceScore: score,
+        matchedTerms,
+        countryCode: "ID",
+      });
+    });
+    return {
+      results,
+      status: {
+        sourceName,
+        category,
+        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
+        rssStage: "API",
+        count: results.length,
+        rawItemsReceived: blocks.length,
+        parsedItemsCount: blocks.length,
+        relevantCount: results.length,
+        duplicateCount: 0,
+        errorMessage: "",
+        supportsPagination: true,
+        paginationNote: `Page ${page}`,
+        elapsedMs: Date.now() - t0,
+      },
+    };
+  } catch (err) {
+    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
+  }
+}
+
+export async function searchNeliti(
+  query: string,
+  expandedTerms: string[],
+  category: "ARTIKEL" | "JURNAL" = "JURNAL",
+  page = 1
+): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
+  const t0 = Date.now();
+  const sourceName = "Neliti Indonesia";
+  try {
+    const html = await fetchAdaptiveText(
+      `https://www.neliti.com/id/search?q=${encodeURIComponent(query)}&page=${page}`,
+      { connectTimeoutMs: 3500, readTimeoutMs: 5000, maxRetries: 0, sourceKey: sourceName }
+    );
+    const blocks = html.split(/class="[^"]*(?:search-result|publication-item)[^"]*"/i).slice(1, 31);
+    const results: SearchResultItem[] = [];
+    blocks.forEach((chunk, idx) => {
+      const aMatch = chunk.match(/<a[^>]+href="([^"]*publications[^"]*)"[^>]*>([\s\S]*?)<\/a>/i);
+      if (!aMatch) return;
+      const rawHref = aMatch[1].trim();
+      const url = safeExternalUrl(rawHref.startsWith("/") ? `https://www.neliti.com${rawHref}` : rawHref);
+      const title = cleanText(aMatch[2]);
+      if (!title || !url) return;
+      const summary = cleanText(chunk.slice(0, 1400));
+      const { score, matchedTerms } = computeRelevance(title, summary, "Neliti Indonesia", query, expandedTerms);
+      if (score <= 0) return;
+      const pubDate = extractOjsDate(summary);
+      results.push({
+        id: makeId("neliti", url, idx),
+        title,
+        summary,
+        authors: "",
+        venue: "Neliti Repositori Riset Indonesia",
+        publishedDate: pubDate,
+        year: extractYear(pubDate),
+        category,
+        url,
+        doi: null,
+        publisher: "Neliti Indonesia",
+        language: "ID",
+        sourceName,
+        relevanceScore: score,
+        matchedTerms,
+        countryCode: "ID",
+      });
+    });
+    return {
+      results,
+      status: {
+        sourceName,
+        category,
+        status: results.length > 0 ? "BERHASIL" : "TIDAK ADA HASIL RELEVAN",
+        rssStage: "API",
+        count: results.length,
+        rawItemsReceived: blocks.length,
+        parsedItemsCount: blocks.length,
+        relevantCount: results.length,
+        duplicateCount: 0,
+        errorMessage: "",
+        supportsPagination: true,
+        paginationNote: `Page ${page}`,
+        elapsedMs: Date.now() - t0,
+      },
+    };
+  } catch (err) {
+    return { results: [], status: makeErrorStatus(sourceName, category, err, Date.now() - t0, true) };
+  }
+}
+
 export const RSS_FEEDS = [
-  { name: "Antara News (Terkini)", url: "https://www.antaranews.com/rss/terkini.xml", lang: "ID" },
-  { name: "Antara News (Dunia)", url: "https://www.antaranews.com/rss/dunia.xml", lang: "ID" },
-  { name: "Antara News (Ekonomi)", url: "https://www.antaranews.com/rss/ekonomi.xml", lang: "ID" },
-  { name: "Antara News (Tekno)", url: "https://www.antaranews.com/rss/tekno.xml", lang: "ID" },
-  { name: "Antara News (Hiburan)", url: "https://www.antaranews.com/rss/hiburan.xml", lang: "ID" },
+  { name: "ANTARA News (Terkini)", url: "https://www.antaranews.com/rss/terkini.xml", lang: "ID" },
+  { name: "ANTARA News (Ekonomi)", url: "https://www.antaranews.com/rss/ekonomi.xml", lang: "ID" },
+  { name: "ANTARA News (Tekno)", url: "https://www.antaranews.com/rss/tekno.xml", lang: "ID" },
+  { name: "ANTARA News (Olahraga)", url: "https://www.antaranews.com/rss/olahraga.xml", lang: "ID" },
+  { name: "ANTARA News (Sepakbola)", url: "https://www.antaranews.com/rss/sepakbola.xml", lang: "ID" },
+  { name: "ANTARA News (Hiburan)", url: "https://www.antaranews.com/rss/hiburan.xml", lang: "ID" },
+  { name: "ANTARA News (Dunia)", url: "https://www.antaranews.com/rss/dunia.xml", lang: "ID" },
+  { name: "detikNews", url: "https://news.detik.com/berita/rss", lang: "ID" },
+  { name: "detikFinance", url: "https://finance.detik.com/rss", lang: "ID" },
+  { name: "detikInet", url: "https://inet.detik.com/rss", lang: "ID" },
+  { name: "detikHealth", url: "https://health.detik.com/rss", lang: "ID" },
+  { name: "detikSport", url: "https://sport.detik.com/rss", lang: "ID" },
+  { name: "detikSepakbola", url: "https://sport.detik.com/sepakbola/rss", lang: "ID" },
   { name: "CNN Indonesia (Nasional)", url: "https://www.cnnindonesia.com/nasional/rss", lang: "ID" },
-  { name: "CNN Indonesia (Internasional)", url: "https://www.cnnindonesia.com/internasional/rss", lang: "ID" },
   { name: "CNN Indonesia (Ekonomi)", url: "https://www.cnnindonesia.com/ekonomi/rss", lang: "ID" },
   { name: "CNN Indonesia (Teknologi)", url: "https://www.cnnindonesia.com/teknologi/rss", lang: "ID" },
+  { name: "CNN Indonesia (Olahraga)", url: "https://www.cnnindonesia.com/olahraga/rss", lang: "ID" },
   { name: "CNN Indonesia (Hiburan)", url: "https://www.cnnindonesia.com/hiburan/rss", lang: "ID" },
+  { name: "CNN Indonesia (Internasional)", url: "https://www.cnnindonesia.com/internasional/rss", lang: "ID" },
   { name: "CNBC Indonesia (News)", url: "https://www.cnbcindonesia.com/news/rss", lang: "ID" },
   { name: "CNBC Indonesia (Market)", url: "https://www.cnbcindonesia.com/market/rss", lang: "ID" },
   { name: "CNBC Indonesia (Tech)", url: "https://www.cnbcindonesia.com/tech/rss", lang: "ID" },
   { name: "Tempo (Nasional)", url: "https://rss.tempo.co/nasional", lang: "ID" },
   { name: "Tempo (Bisnis)", url: "https://rss.tempo.co/bisnis", lang: "ID" },
   { name: "Republika", url: "https://www.republika.co.id/rss", lang: "ID" },
+  { name: "Media Indonesia", url: "https://mediaindonesia.com/feed", lang: "ID" },
   { name: "Liputan6", url: "https://feed.liputan6.com/rss/news", lang: "ID" },
+  { name: "Katadata", url: "https://katadata.co.id/rss", lang: "ID" },
+  { name: "Kumparan", url: "https://lapi.kumparan.com/v2.0/rss/", lang: "ID" },
   { name: "Okezone", url: "https://sindikasi.okezone.com/index.php/rss/0/RSS2.0", lang: "ID" },
   { name: "Sindonews", url: "https://nasional.sindonews.com/rss", lang: "ID" },
-  { name: "Viva", url: "https://www.viva.co.id/get/all", lang: "ID" },
-  { name: "Kumparan", url: "https://lapi.kumparan.com/v2.0/rss/", lang: "ID" },
-  { name: "BBC World", url: "https://feeds.bbci.co.uk/news/world/rss.xml", lang: "EN" },
-  { name: "BBC Tech", url: "https://feeds.bbci.co.uk/news/technology/rss.xml", lang: "EN" },
-  { name: "Al Jazeera", url: "https://www.aljazeera.com/xml/rss/all.xml", lang: "EN" },
-  { name: "NYT World", url: "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", lang: "EN" },
-  { name: "DW World", url: "https://rss.dw.com/rdf/rss-en-world", lang: "EN" },
+  { name: "VIVA", url: "https://www.viva.co.id/get/all", lang: "ID" },
 ];
 
-/**
- * Separated 3-stage RSS pipeline:
- * A. FETCH RSS -> checks network/HTTP/timeout/429
- * B. PARSE RSS -> parses XML/RSS/Atom/RDF -> checks PARSE ERROR or TIDAK ADA ARTIKEL
- * C. KEYWORD MATCHING -> checks title, description, summary, category, publishedDate, link
- */
 async function executeThreeStageRss(
   feedName: string,
   feedUrl: string,
@@ -1120,24 +1052,20 @@ async function executeThreeStageRss(
   paginationNote: string
 ): Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }> {
   const t0 = Date.now();
-
-  // Stage A: FETCH RSS
   let xml = "";
   try {
     xml = await fetchAdaptiveText(feedUrl, {
       connectTimeoutMs: 3500,
       readTimeoutMs: 6000,
       maxRetries: 1,
+      sourceKey: feedName,
+      cacheTtlSec: supportsPagination ? 0 : 90,
       userAgent: "Mozilla/5.0 (compatible; IndoDataLiveSearch/1.0)",
     });
   } catch (err) {
-    return {
-      results: [],
-      status: makeErrorStatus(feedName, "BERITA", err, Date.now() - t0, supportsPagination),
-    };
+    return { results: [], status: makeErrorStatus(feedName, "BERITA", err, Date.now() - t0, supportsPagination) };
   }
 
-  // Stage B: PARSE RSS
   let rawItemsList: unknown[] = [];
   try {
     const trimmed = xml.trim();
@@ -1149,8 +1077,7 @@ async function executeThreeStageRss(
       "rdf:RDF"?: { item?: unknown };
       feed?: { entry?: unknown };
     };
-    const rawItems =
-      parsed.rss?.channel?.item ?? parsed["rdf:RDF"]?.item ?? parsed.feed?.entry ?? [];
+    const rawItems = parsed.rss?.channel?.item ?? parsed["rdf:RDF"]?.item ?? parsed.feed?.entry ?? [];
     rawItemsList = Array.isArray(rawItems) ? rawItems : rawItems ? [rawItems] : [];
   } catch (err) {
     return {
@@ -1194,9 +1121,9 @@ async function executeThreeStageRss(
     };
   }
 
-  // Parse valid items & Stage C: KEYWORD MATCHING
   let parsedValidCount = 0;
   const results: SearchResultItem[] = [];
+  const rejectedLog: RejectedSourceRecord[] = [];
 
   rawItemsList.forEach((rawObj, idx) => {
     const raw = rawObj as Record<string, unknown>;
@@ -1220,13 +1147,14 @@ async function executeThreeStageRss(
     const fullSummary = summaryText && summaryText !== description ? `${description} ${summaryText}`.trim() : description || summaryText;
     const authors = cleanText(raw.author || raw["dc:creator"]);
     const pubDate = cleanText(raw.pubDate || raw.published || raw.updated || raw["dc:date"]).slice(0, 25);
-    const sourceObj = raw.source as { "#text"?: string } | string | undefined;
+
+    const sourceObj = raw.source as { "#text"?: string; "@_url"?: string } | string | undefined;
     const mediaName = cleanText(typeof sourceObj === "string" ? sourceObj : sourceObj?.["#text"]);
-    const venue = mediaName || feedName;
+    const sourceHref = typeof sourceObj === "object" && sourceObj ? safeExternalUrl(sourceObj["@_url"]) : "";
+    const resolvedSource = mediaName || feedName;
     const catText = Array.isArray(raw.category) ? raw.category.map(cleanText).join(" ") : cleanText(raw.category);
 
-    // Match across title, description/summary, category, publishedDate, link, and venue
-    const metaForMatch = `${venue} ${catText} ${pubDate} ${url}`;
+    const metaForMatch = `${resolvedSource} ${catText} ${pubDate} ${url}`;
     const { score, matchedTerms } = computeRelevance(
       title,
       fullSummary,
@@ -1236,46 +1164,38 @@ async function executeThreeStageRss(
     );
     if (score < minRelevance) return;
 
-    results.push({
+    const candItem: SearchResultItem = {
       id: makeId("rss", url, idx),
       title,
       summary: fullSummary,
       authors,
-      venue,
+      venue: resolvedSource,
       publishedDate: pubDate,
       year: extractYear(pubDate),
       category: "BERITA",
       url,
       doi: null,
-      publisher: venue,
+      publisher: resolvedSource,
       language: lang,
-      sourceName: feedName,
+      sourceName: resolvedSource,
       relevanceScore: score,
       matchedTerms,
-    });
-  });
-
-  const elapsedMs = Date.now() - t0;
-  if (parsedValidCount === 0) {
-    return {
-      results: [],
-      status: {
-        sourceName: feedName,
-        category: "BERITA",
-        status: "PARSE ERROR",
-        rssStage: "PARSE ERROR",
-        count: 0,
-        rawItemsReceived: rawItemsList.length,
-        parsedItemsCount: 0,
-        relevantCount: 0,
-        duplicateCount: 0,
-        errorMessage: "Item XML tidak memiliki title/link yang valid",
-        supportsPagination,
-        paginationNote,
-        elapsedMs,
-      },
+      ...(sourceHref ? { sourceUrl: sourceHref } : {}),
     };
-  }
+
+    const verdict = validateIndonesianSource(candItem);
+    if (verdict.accepted) {
+      results.push(candItem);
+    } else {
+      rejectedLog.push({
+        sourceName: candItem.sourceName,
+        publisher: candItem.publisher,
+        url: candItem.url,
+        domain: verdict.domain,
+        reason: verdict.reason,
+      });
+    }
+  });
 
   return {
     results,
@@ -1292,10 +1212,18 @@ async function executeThreeStageRss(
       errorMessage: "",
       supportsPagination,
       paginationNote,
-      elapsedMs,
+      elapsedMs: Date.now() - t0,
+      rejectedSources: rejectedLog,
     },
   };
 }
+
+const INDONESIAN_MEDIA_SITE_ROTATION = [
+  "(site:kompas.com OR site:tribunnews.com OR site:bisnis.com OR site:kontan.co.id OR site:tirto.id OR site:idntimes.com OR site:tempo.co OR site:detik.com)",
+  "(site:antaranews.com OR site:cnnindonesia.com OR site:cnbcindonesia.com OR site:republika.co.id OR site:mediaindonesia.com OR site:liputan6.com OR site:kumparan.com)",
+  "(site:katadata.co.id OR site:okezone.com OR site:sindonews.com OR site:viva.co.id OR site:jawapos.com OR site:suara.com OR site:merdeka.com OR site:beritasatu.com)",
+  "(site:thejakartapost.com OR site:metrotvnews.com OR site:inews.id OR site:pikiran-rakyat.com OR site:rmol.id OR site:jpnn.com OR site:hukumonline.com)",
+];
 
 export async function searchAllNews(
   query: string,
@@ -1307,73 +1235,77 @@ export async function searchAllNews(
   batchesExhausted: boolean;
 }> {
   const batches = buildQueryBatches(query, expandedTerms);
-  // 2 distinct query terms per page across Google News ID, Google News Global, and Bing News RSS
   const startIdx = (page - 1) * 2;
-  const batchesExhausted = startIdx >= batches.length;
+  const batchesExhausted = startIdx >= batches.length && page > INDONESIAN_MEDIA_SITE_ROTATION.length;
 
   const jobs: Array<Promise<{ results: SearchResultItem[]; status: SourceExecutionStatus }>> = [];
 
-  if (!batchesExhausted) {
+  if (startIdx < batches.length) {
     const primaryTerm = batches[startIdx];
     const secondaryTerm = batches[startIdx + 1] ?? null;
 
     jobs.push(
       executeThreeStageRss(
-        `Google News ID (${primaryTerm})`,
+        `Media Berita Indonesia (${primaryTerm})`,
         `https://news.google.com/rss/search?q=${encodeURIComponent(primaryTerm)}&hl=id&gl=ID&ceid=ID:id`,
         "ID",
         query,
         expandedTerms,
         4,
         true,
-        `Query batch #${startIdx + 1} dari ${batches.length}`
+        `Batch berita Indonesia #${startIdx + 1}`
       )
     );
 
+    const siteGroup = INDONESIAN_MEDIA_SITE_ROTATION[(page - 1) % INDONESIAN_MEDIA_SITE_ROTATION.length];
+    const idMediaQ = `${primaryTerm} ${siteGroup}`;
     jobs.push(
       executeThreeStageRss(
-        `Google News Global (${primaryTerm})`,
-        `https://news.google.com/rss/search?q=${encodeURIComponent(primaryTerm)}&hl=en&gl=US&ceid=US:en`,
-        "EN",
+        `Media Nasional Indonesia (${primaryTerm})`,
+        `https://news.google.com/rss/search?q=${encodeURIComponent(idMediaQ)}&hl=id&gl=ID&ceid=ID:id`,
+        "ID",
         query,
         expandedTerms,
         4,
         true,
-        `Query batch #${startIdx + 1} dari ${batches.length}`
-      )
-    );
-
-    jobs.push(
-      executeThreeStageRss(
-        `Bing News RSS (${primaryTerm})`,
-        `https://www.bing.com/news/search?q=${encodeURIComponent(primaryTerm)}&format=rss`,
-        "EN",
-        query,
-        expandedTerms,
-        4,
-        true,
-        `Query batch #${startIdx + 1} dari ${batches.length}`
+        `Batch media nasional #${page}`
       )
     );
 
     if (secondaryTerm) {
       jobs.push(
         executeThreeStageRss(
-          `Google News ID (${secondaryTerm})`,
+          `Media Berita Indonesia (${secondaryTerm})`,
           `https://news.google.com/rss/search?q=${encodeURIComponent(secondaryTerm)}&hl=id&gl=ID&ceid=ID:id`,
           "ID",
           query,
           expandedTerms,
           4,
           true,
-          `Query batch #${startIdx + 2} dari ${batches.length}`
+          `Batch berita Indonesia #${startIdx + 2}`
         )
       );
     }
+  } else if (page <= INDONESIAN_MEDIA_SITE_ROTATION.length) {
+    const siteGroup = INDONESIAN_MEDIA_SITE_ROTATION[(page - 1) % INDONESIAN_MEDIA_SITE_ROTATION.length];
+    const idMediaQ = `${query} ${siteGroup}`;
+    jobs.push(
+      executeThreeStageRss(
+        `Media Nasional Indonesia (Rotasi #${page})`,
+        `https://news.google.com/rss/search?q=${encodeURIComponent(idMediaQ)}&hl=id&gl=ID&ceid=ID:id`,
+        "ID",
+        query,
+        expandedTerms,
+        3.5,
+        page < INDONESIAN_MEDIA_SITE_ROTATION.length,
+        `Rotasi media nasional #${page}`
+      )
+    );
   }
 
   if (page === 1) {
-    for (const feed of RSS_FEEDS) {
+    const rankedFeeds = sourceMonitor.rankSources(RSS_FEEDS, (f) => f.name);
+    for (const feed of rankedFeeds) {
       jobs.push(
         executeThreeStageRss(
           feed.name,
@@ -1381,9 +1313,9 @@ export async function searchAllNews(
           feed.lang,
           query,
           expandedTerms,
-          6,
+          5,
           false,
-          "RSS feed terkini (halaman 1; batch berikutnya via variasi Google & Bing News)"
+          "RSS media Indonesia langsung"
         )
       );
     }

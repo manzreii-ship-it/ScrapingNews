@@ -47,7 +47,8 @@ export function normalizeTitle(title: string | null): string {
 
 export function deduplicateResults(
   items: SearchResultItem[],
-  existingKeys: string[] = []
+  existingKeys: string[] = [],
+  maxItems?: number
 ): {
   results: SearchResultItem[];
   duplicateCount: number;
@@ -60,6 +61,10 @@ export function deduplicateResults(
   const duplicatesBySource: Record<string, number> = {};
 
   for (const item of items) {
+    if (maxItems !== undefined && unique.length >= maxItems) {
+      break;
+    }
+
     const keys: string[] = [];
 
     const ndoi = normalizeDoi(item.doi);

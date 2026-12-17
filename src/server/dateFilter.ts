@@ -26,54 +26,55 @@ export interface ParsedPublicationDate {
 }
 
 export function getRollingSevenYearCutoff(now: Date = new Date()): Date {
-  return new Date(
-    Date.UTC(now.getUTCFullYear() - 7, now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)
-  );
+  const m = now.getUTCMonth();
+  const d = m === 1 && now.getUTCDate() === 29 ? 28 : now.getUTCDate();
+  return new Date(Date.UTC(now.getUTCFullYear() - 7, m, d, 0, 0, 0, 0));
 }
 
 export function getRollingSevenYearCutoffIso(now: Date = new Date()): string {
   return getRollingSevenYearCutoff(now).toISOString().slice(0, 10);
 }
 
+function makeValidatedUtcMs(year: number, month: number, day: number): number | null {
+  const dt = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return dt.getTime();
+}
+
 export function parseValidPublicationDate(
   rawDate: string | null | undefined,
   fallbackYear?: number | null
 ): ParsedPublicationDate | null {
+  const maxYear = new Date().getUTCFullYear() + 1;
   const s = (rawDate ?? "").trim();
   if (s) {
-    // 1. ISO-like YYYY-MM-DD or YYYY-MM or YYYY
     const isoMatch = s.match(/\b((?:19|20)\d{2})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?\b/);
     if (isoMatch) {
       const year = Number(isoMatch[1]);
       const month = isoMatch[2] ? Number(isoMatch[2]) : null;
       const day = isoMatch[3] ? Number(isoMatch[3]) : null;
-      if (year >= 1900 && year <= new Date().getUTCFullYear() + 1) {
+      if (year >= 1900 && year <= maxYear) {
         if (month !== null && (month < 1 || month > 12)) return null;
         if (day !== null && (day < 1 || day > 31)) return null;
-        const mEff = month ?? 12; // Partial year-only dates checked conservatively by year/month
+        const mEff = month ?? 12;
         const dEff = day ?? (month ? 28 : 31);
-        return {
-          year,
-          month,
-          day,
-          timestampMs: Date.UTC(year, mEff - 1, dEff, 23, 59, 59, 999),
-        };
+        const ts = makeValidatedUtcMs(year, mEff, dEff);
+        if (ts === null) return null;
+        return { year, month, day, timestampMs: ts };
       }
     }
 
-    // 2. RFC-2822 / PubMed style: "16 Dec 2026" or "2024 May 10" or "Dec 2024"
     const rfcMatch = s.match(/\b(?:(\d{1,2})\s+)?([A-Za-z]{3,9})\s+((?:19|20)\d{2})\b/);
     if (rfcMatch) {
       const day = rfcMatch[1] ? Number(rfcMatch[1]) : null;
       const month = MONTH_MAP[rfcMatch[2].toLowerCase()] ?? null;
       const year = Number(rfcMatch[3]);
-      if (month !== null && year >= 1900 && year <= new Date().getUTCFullYear() + 1) {
-        return {
-          year,
-          month,
-          day,
-          timestampMs: Date.UTC(year, month - 1, day ?? 28, 23, 59, 59, 999),
-        };
+      if (month !== null && year >= 1900 && year <= maxYear) {
+        const ts = makeValidatedUtcMs(year, month, day ?? 28);
+        if (ts === null) return null;
+        return { year, month, day, timestampMs: ts };
       }
     }
 
@@ -82,18 +83,15 @@ export function parseValidPublicationDate(
       const year = Number(pmMatch[1]);
       const month = MONTH_MAP[pmMatch[2].toLowerCase()] ?? null;
       const day = pmMatch[3] ? Number(pmMatch[3]) : null;
-      if (month !== null && year >= 1900 && year <= new Date().getUTCFullYear() + 1) {
-        return {
-          year,
-          month,
-          day,
-          timestampMs: Date.UTC(year, month - 1, day ?? 28, 23, 59, 59, 999),
-        };
+      if (month !== null && year >= 1900 && year <= maxYear) {
+        const ts = makeValidatedUtcMs(year, month, day ?? 28);
+        if (ts === null) return null;
+        return { year, month, day, timestampMs: ts };
       }
     }
   }
 
-  if (fallbackYear && fallbackYear >= 1900 && fallbackYear <= new Date().getUTCFullYear() + 1) {
+  if (fallbackYear && fallbackYear >= 1900 && fallbackYear <= maxYear) {
     return {
       year: fallbackYear,
       month: null,
@@ -112,15 +110,16 @@ export function isWithinRollingSevenYears(
 ): boolean {
   const parsed = parseValidPublicationDate(rawDate, fallbackYear);
   if (!parsed) {
-    // Do not assign fake/estimated dates to items without a valid publication date
     return false;
   }
   const cutoff = getRollingSevenYearCutoff(now);
   const cutoffYear = cutoff.getUTCFullYear();
   if (parsed.year < cutoffYear) return false;
   if (parsed.year === cutoffYear && parsed.month === null) {
-    // Year-only date matching cutoff year: allow without fabricating month/day
     return true;
+  }
+  if (parsed.day !== null && parsed.timestampMs > now.getTime() + 45 * 86400 * 1000) {
+    return false;
   }
   return parsed.timestampMs >= cutoff.getTime();
 }

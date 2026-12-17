@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 MONTH_MAP = {
@@ -48,7 +48,7 @@ def parse_valid_publication_date(
                 if day is not None and not (1 <= day <= 31):
                     return None
                 m_eff = month if month is not None else 12
-                d_eff = min(day, 28) if (day is not None and month == 2 and day > 28) else (day if day is not None else (28 if month else 31))
+                d_eff = day if day is not None else (28 if month else 31)
                 try:
                     dt = datetime(year, m_eff, d_eff, 23, 59, 59, tzinfo=timezone.utc)
                     return year, month, day, dt
@@ -61,7 +61,7 @@ def parse_valid_publication_date(
             month = MONTH_MAP.get(rfc_m.group(2).lower())
             year = int(rfc_m.group(3))
             if month is not None and 1900 <= year <= max_year:
-                d_eff = min(day, 28) if (day is not None and month == 2 and day > 28) else (day if day is not None else 28)
+                d_eff = day if day is not None else 28
                 try:
                     dt = datetime(year, month, d_eff, 23, 59, 59, tzinfo=timezone.utc)
                     return year, month, day, dt
@@ -74,7 +74,7 @@ def parse_valid_publication_date(
             month = MONTH_MAP.get(pm_m.group(2).lower())
             day = int(pm_m.group(3)) if pm_m.group(3) else None
             if month is not None and 1900 <= year <= max_year:
-                d_eff = min(day, 28) if (day is not None and month == 2 and day > 28) else (day if day is not None else 28)
+                d_eff = day if day is not None else 28
                 try:
                     dt = datetime(year, month, d_eff, 23, 59, 59, tzinfo=timezone.utc)
                     return year, month, day, dt
@@ -96,10 +96,13 @@ def is_within_rolling_seven_years(
     parsed = parse_valid_publication_date(raw_date, fallback_year)
     if parsed is None:
         return False
-    year, month, _, dt = parsed
-    cutoff = get_rolling_seven_year_cutoff(now)
+    year, month, day, dt = parsed
+    ref = now or datetime.now(timezone.utc)
+    cutoff = get_rolling_seven_year_cutoff(ref)
     if year < cutoff.year:
         return False
     if year == cutoff.year and month is None:
         return True
+    if day is not None and dt > ref + timedelta(days=45):
+        return False
     return dt >= cutoff
