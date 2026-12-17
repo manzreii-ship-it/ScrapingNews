@@ -237,8 +237,10 @@ class TestCoreModules(unittest.TestCase):
                 news_batches_exhausted=(upstream_page >= 3),
             )
 
-        state = SessionPaginationState("bola", "SEMUA", search_fn=fake_live_search)
-        p1 = state.load_first_page()
+        state = SessionPaginationState("Bola", "SEMUA", search_fn=fake_live_search)
+        added_p1 = state.fetch_next_upstream_page()
+        self.assertEqual(added_p1, PAGE_SIZE)
+        p1 = state.get_current_page_items()
         self.assertEqual(len(p1), PAGE_SIZE)
         self.assertEqual(calls, [1])
         self.assertEqual(state.current_ui_page, 1)
@@ -341,6 +343,8 @@ class TestCoreModules(unittest.TestCase):
         waves_src = (root / "assets" / "waves.svg").read_text(encoding="utf-8")
 
         self.assertIn("def _logo_svg", app_src)
+        self.assertIn("fetch_next_upstream_page()", app_src)
+        self.assertNotIn("load_first_page()", app_src)
         self.assertIn("#D71920", app_src)
         self.assertIn("#0266D6", app_src)
         self.assertIn('header[data-testid="stHeader"]', css_src)

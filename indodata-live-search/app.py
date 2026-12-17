@@ -67,7 +67,8 @@ def _start_new_search(clean_query: str) -> None:
     try:
         state = SessionPaginationState(query=clean_query, category=CATEGORY_ALL)
         with st.spinner("Mencari artikel, jurnal, dan berita langsung..."):
-            state.load_first_page()
+            state.fetch_next_upstream_page()
+            state.current_ui_page = 1
         sessions = st.session_state.setdefault("search_sessions", {})
         sessions[clean_query.lower()] = state
         st.session_state.search_state = state
@@ -167,8 +168,11 @@ def main() -> None:
             st.rerun()
 
     # 1. Keyword yang sedang dicari
-    active_page = state.current_ui_page
-    visible = state.get_current_page_items()
+    active_page = getattr(state, "current_ui_page", 1)
+    if hasattr(state, "get_current_page_items"):
+        visible = state.get_current_page_items()[:PAGE_SIZE]
+    else:
+        visible = state.get_ui_slice(state.all_results, PAGE_SIZE)[:PAGE_SIZE]
     page_start_index = (active_page - 1) * PAGE_SIZE + 1
 
     st.markdown(f"### Hasil pencarian: **{html.escape(state.query)}**")
@@ -204,12 +208,25 @@ def main() -> None:
             )
             st.link_button("Baca Sumber Asli", item.url)
 
-    if state.exhausted_message and (active_page >= state.total_loaded_pages and state.upstream_exhausted):
-        st.info(state.exhausted_message)
+    exhausted_msg = getattr(state, "exhausted_message", "")
+    total_loaded = getattr(
+        state,
+        "total_loaded_pages",
+        max(1, (len(state.all_results) + PAGE_SIZE - 1) // PAGE_SIZE),
+    )
+    is_exhausted = bool(getattr(state, "upstream_exhausted", False))
+
+    if exhausted_msg and active_page >= total_loaded and is_exhausted:
+        st.info(exhausted_msg)
 
     # 3. True Live Pagination (Previous | Halaman X | Next)
-    is_next_cached = (active_page + 1) in state.pages
-    disable_next = st.session_state.is_loading_page or (not is_next_cached and state.upstream_exhausted)
+    pages_dict = getattr(state, "pages", None)
+    is_next_cached = (
+        (active_page + 1) in pages_dict
+        if isinstance(pages_dict, dict)
+        else len(state.all_results) > active_page * PAGE_SIZE
+    )
+    disable_next = st.session_state.is_loading_page or (not is_next_cached and is_exhausted)
 
     p1, p2, p3 = st.columns([1.4, 3.2, 1.4])
     with p1:
@@ -218,7 +235,10 @@ def main() -> None:
             disabled=(active_page <= 1 or st.session_state.is_loading_page),
             use_container_width=True,
         ):
-            state.go_previous()
+            if hasattr(state, "go_previous"):
+                state.go_previous()
+            elif state.current_ui_page > 1:
+                state.current_ui_page -= 1
             st.rerun()
     with p2:
         st.markdown(
@@ -232,10 +252,15 @@ def main() -> None:
             st.session_state.is_loading_page = True
             try:
                 if is_next_cached:
-                    state.go_next()
-                else:
+                    state.current_ui_page = active_page + 1
+                elif hasattr(state, "go_next"):
                     with st.spinner("Mengambil data baru halaman berikutnya..."):
                         state.go_next()
+                else:
+                    with st.spinner("Mengambil data baru halaman berikutnya..."):
+                        added = state.fetch_next_upstream_page()
+                    if added > 0:
+                        state.current_ui_page += 1
             finally:
                 st.session_state.is_loading_page = False
             st.rerun()

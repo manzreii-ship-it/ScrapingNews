@@ -184,6 +184,8 @@ class SessionPaginationState:
     def fetch_next_upstream_page(self) -> int:
         target = self.total_loaded_pages + 1
         items = self._collect_unique_page(target)
+        if target == 1:
+            self.current_ui_page = 1
         return len(items)
 
     def ensure_page_filled(
